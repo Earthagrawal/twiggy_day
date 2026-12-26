@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite3
+.pytest_cache/
+
+# Env & secrets
+.env
+.env.local
+.env.*.local
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Raw extracted dataset (keep zip or re-extract as needed)
+Dataset/extracted/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+evals/results/*.json
