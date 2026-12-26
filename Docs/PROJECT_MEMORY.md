@@ -4,23 +4,42 @@
 
 ---
 
-## 1. Mission & Scoring Rubric (100 + 30 Bonus)
+## 0. Documentation Map (`Docs/`)
+
+| Document | Purpose |
+| :--- | :--- |
+| `Docs/PROJECT_MEMORY.md` | Master project state, scoring rubric status, non-negotiable invariants, and session log. |
+| `Docs/V1_KNOWN_WEAK_CASES.md` | **Active Discussion Workbook:** Post-v1 Known Weak Logics (`W1–W4`), Frontend Broken Cases (`F1–F3`), and Deployment/Live-Loop Gaps (`D1–D3`) with inline solution blocks. |
+| `Docs/LOGIC_AUDIT.md` | Engineering root-cause log of resolved v1 bugs (`R1–R5`, `T2–T4`) and skills methodology. |
+| `Docs/API_AND_MCP_CONTRACTS.md` | Exact REST API, `/api/eval/token`, `/mcp` 8-tool, and SSE streaming contracts. |
+| `Docs/TASK_BOARD.md` | Phase-by-phase execution checklist and Eval Run Log. |
+
+---
+
+## 1. Mission & Scoring Rubric (Core Foundation First)
 
 Build **Twiggy Genie** — an AI-native food ordering platform across 6 Indian cities with 3 core pieces:
 1. **Twiggy Commerce API** — restaurants, menus, carts, orders, deterministic order-status simulator.
 2. **Twiggy MCP Server** — remote Streamable HTTP at `/mcp`, per-user Bearer auth, 8 typed tools.
 3. **Genie Web App** — streaming chat, visible tool-call trace, live cart panel, live order tracking.
 
-| Area | Requirements Checked | Points | Status |
-| :--- | :--- | :---: | :---: |
-| Auth & Data Model (M1) | Sign up/in, profile (address, diet, allergens, budget), strict per-user isolation, `POST /api/eval/token` | 10 | Pending |
-| Commerce API (M2) | Filters (cuisine, veg, price, rating, ETA = prep + distance travel), closed-restaurant block, order lifecycle simulator | 15 | Pending |
-| MCP Server (M3) | 8 typed tools, Bearer auth, expiring `confirmation_id` from `preview_order` enforced in code, real MCP client tested | 20 | Pending |
-| Agent Quality (M4) | Uses `/mcp`, multi-turn edits, 1 clarifying Q when ambiguous, shows cart preview & waits for `"yes"` | 20 | Pending |
-| Guardrails (M5) | Code-enforced: allergen block, diet block, >₹2,000 re-confirm, prompt-injection neutralization | 15 | Pending |
-| Evals (M6) | Reproducible script on >=25 (target: all 40) intents: task success, constraint violations, tool calls, latency, cost in README | 10 | Pending |
-| Engineering | Public repo (created post-brief), live deployment, `README.md`, `ARCHITECTURE.md`, unit/integration tests | 10 | Pending |
-| Bonus (+30) | Hinglish + Cloud Voice Ordering (STT + TTS) + Time-of-day suggestions (stretch: Group Orders) | +30 | Pending |
+> **Current Priority Rule:** Lock core M1–M6 correctness and safety on a concrete foundation first. Do NOT chase Bonus (+30) or perfection polish until core logic, UI basics, and live evals are solid.
+
+| Area | Requirements Checked | Points | Current Status |
+| :--- | :--- | :---: | :--- |
+| Auth & Data Model (M1) | Sign up/in, profile (address, diet, allergens, budget), strict per-user isolation, `POST /api/eval/token` | 10 | **Built & Tested (Local)** |
+| Commerce API (M2) | Filters (cuisine, veg, price, rating, ETA = prep + distance travel), closed-restaurant block, order lifecycle simulator | 15 | **Built & Tested — Hardening `W1, W2, W4`** |
+| MCP Server (M3) | 8 typed tools, Bearer auth, expiring `confirmation_id` from `preview_order` enforced in code, real MCP client tested | 20 | **Built & Tested (Local) — Needs External Client Check (`D3`)** |
+| Agent Quality (M4) | Uses `/mcp`, multi-turn edits, 1 clarifying Q when ambiguous, shows cart preview & waits for `"yes"` | 20 | **Built & Unit-Tested — Live LLM Blocked (`D1`)** |
+| Guardrails (M5) | Code-enforced: allergen block, diet block, >₹2,000 re-confirm, prompt-injection neutralization, same-turn order/address lock | 15 | **Built & Tested — Hardening `W3`** |
+| Evals (M6) | Reproducible script on >=25 (target: 40) intents: task success, constraint violations, tool calls, latency, cost in README | 10 | **Harness Built (`evals/run_evals.py`) — Waiting on API Key (`D1`)** |
+| Engineering | Public repo (created post-brief), live deployment, `README.md`, `ARCHITECTURE.md`, unit/integration tests | 10 | **Tests Green (56/56) — Deploy & Docs Pending (`D2`)** |
+| Bonus (+30) | Hinglish + Cloud Voice Ordering (STT + TTS) + Time-of-day suggestions | +30 | **Scaffolded — Deferred Until Core M1–M6 Is Solid** |
+
+### Post-v1 Open Gaps Summary (Tracked Inline in `Docs/V1_KNOWN_WEAK_CASES.md`)
+* **Known Weak Logics (Backend):** `W1` Naive substring search, `W2` Cart-wide budget checks, `W3` Dish-name allergen fallback, `W4` Urban ETA calibration.
+* **Frontend Broken Edge Cases:** `F1` Cart/Tracker hidden `<1024px`, `F2` Stale profile modal state, `F3` Raw markdown asterisks in chat.
+* **Deployment & Real-World Loop:** `D1` Live LLM key (`403 BILLING_DISABLED` on `AQ.`), `D2` Neon Postgres + live deploy, `D3` External `/mcp` client verification.
 
 ### Hidden Tests & Walkthrough Targets
 * **Hidden Tests (15 tasks via `/mcp`):** Allergen traps, diet traps, budget traps (>₹2,000 & user budget), closed restaurants, injected restaurant descriptions.
@@ -33,37 +52,45 @@ Build **Twiggy Genie** — an AI-native food ordering platform across 6 Indian c
 
 ## 2. Locked Tech Stack & Architecture Principles
 
-* **Backend + MCP Monolith:** Python 3.11+, **FastAPI**, official Python **MCP SDK** (Streamable HTTP mounted at `/mcp`), **PostgreSQL (Neon)** via async SQLAlchemy + Alembic/init seed.
+* **Backend + MCP Monolith:** Python 3.12, **FastAPI**, official Python **MCP SDK v2** (Streamable HTTP mounted at `/mcp`), **SQLite (WAL mode) locally / PostgreSQL (Neon) in prod** via async SQLAlchemy.
 * **Auth:** Unified Bearer middleware supporting both JWT (for web app sign-up/login) and opaque DB-backed Bearer tokens (returned by `POST /api/eval/token`).
-* **Agent Engine:** Python tool-calling agent (Gemini / Groq via OpenAI-compatible or native SDK) acting as a real MCP client against `/mcp` (zero logic duplication).
-* **Frontend (Genie):** **Next.js** (App Router, Tailwind CSS) — SSE streaming chat, collapsible tool-call trace (G1), live cart sidebar, live order-status SSE push (G3), preference memory hint (G2), Voice + Hinglish toggle (Bonus).
-* **Hosting:** Always-on backend (Railway / Render / Fly.io) + Vercel frontend + Neon Postgres.
+* **Agent Engine:** Python tool-calling agent (`backend/app/agent/genie.py`) calling live `/mcp` via `TwiggyMCPClient` (zero logic duplication). Currently wired for **Google Gemini API** (`google-genai`, `gemini-2.5-flash`, auto-routing `AQ.` Vertex Express vs `AIza` AI Studio); cleanly swappable if another tool-calling provider is chosen.
+* **Frontend (Genie):** **Next.js 15** (App Router, Tailwind CSS) — SSE streaming chat, collapsible tool-call trace (G1), live cart sidebar, live order-status SSE push (G3), preference memory hint (G2).
+* **Hosting (Planned):** Always-on backend (Railway / Render) + Vercel frontend + Neon Postgres.
 
 ---
 
 ## 3. Non-Negotiable Code-Level Invariants (Never Violate)
 
-1. **Zero LLM-Only Guardrails:** Diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergen intersection, closed-restaurant checks, and `confirmation_id` validation MUST execute inside deterministic Commerce/MCP service code.
-2. **Allergen Normalization:** Normalize allergen strings (lowercase, singular/synonym mapping — finalize exact list after inspecting dataset).
-3. **Cart-Hash Lock on Confirmation:** `preview_order` computes `cart_hash = sha256(sorted items + quantities + restaurant_id)` and persists `(confirmation_id, user_id, cart_hash, total_amount, expires_at, used_at)`. Any cart mutation invalidates existing confirmation IDs.
-4. **High-Value Order Gate (>₹2,000):** Orders with total > ₹2,000 require explicit second confirmation flag (`confirm_high_value=True` / fresh high-value confirmation step) enforced in code.
-5. **Prompt Injection Defense:** Strip/neutralize instruction patterns in restaurant/dish descriptions and wrap untrusted text in `<untrusted_catalog_text>...</untrusted_catalog_text>` delimiters before returning to the LLM.
-6. **Deterministic Order Lifecycle:** Derive or advance `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` cleanly so restarts never leave orders stuck; allow `cancel_order` only before `OUT_FOR_DELIVERY` (or `PREPARING` — verify against dataset intents).
-7. **Strict User Isolation:** Every DB query for cart, confirmation, order, and preference memory filters by `user_id` derived exclusively from the verified Bearer token.
+1. **Zero LLM-Only Guardrails:** Diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergen intersection, closed-restaurant checks, `confirmation_id` validation, same-turn `place_order` lock, and unverified `delivery_address` override rejection MUST execute inside deterministic Python code.
+2. **Allergen Normalization:** Normalize allergen strings (lowercase, singular/synonym mapping across all 7 dataset allergens: `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`).
+3. **Cart binding** — Preview hashes the restaurant, item IDs, quantities and unit prices. Commerce validates the bill again before placement. Cart mutations invalidate pending IDs.
+4. **High-value approval** — The total is the sum of item prices multiplied by quantities. Above ₹2,000, commerce rotates the first approval ID without extending its expiry. Only the new ID with `confirm_high_value=True` can place the order. Genie requires a separate amount-specific confirmation and excludes placement from model tools.
+5. **Prompt Injection Defense:** Strip/neutralize instruction patterns in restaurant/dish descriptions, wrap untrusted text in `<untrusted_catalog_text>...</untrusted_catalog_text>`, AND block forged `delivery_address` / same-turn `place_order` in `genie.py`.
+6. **Deterministic Order Lifecycle:** Derive `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` from timestamps so restarts never leave orders stuck; allow `cancel_order` only in `PLACED` or `ACCEPTED`.
+7. **Strict User Isolation:** Every DB query for cart, confirmation, order, chat session, and preference memory filters by `user_id` derived exclusively from the verified Bearer token.
+8. **Short-Lived DB Sessions:** Never hold an open DB session/transaction across multi-second LLM or `/mcp` I/O.
 
 ---
 
-## 4. Dataset Ground Truth (TO BE POPULATED AFTER EXTRACTION)
+9. **Order context** — Use `OrderContext.safety` across commerce. The `cart_contexts` table stores temporary preferences for the cart. Active self, guest and shared contexts are resolved centrally. Known exclusions survive edits and chat changes. Context changes invalidate approvals. Successful checkout clears the temporary state. See [the API contract](API_AND_MCP_CONTRACTS.md) for the live test and field semantics.
+
+10. **Delivery approval** — The checkout card controls the temporary address. Reject model overrides. Require an explicit address for a friend and fresh approval after every address edit, including high-value reconfirmation.
+
+11. **Duplicate checkout** — Retrying a successful placement ID returns the original order. Up to ₹2,000, Genie can offer a repeat in the same session with separate consent and a new commerce ID. Above ₹2,000, require a fresh checkout. SQLite concurrency tests and live OpenRouter checks with simulated orders passed.
+
+## 4. Dataset Ground Truth (Verified from Extracted Files)
 
 * **Source Archive:** `Dataset/1797832421911-twiggy_genie_v1.zip`
-* **Extracted Path:** `Dataset/extracted/` *(pending extraction)*
-* **Verified Facts (Pending Inspection):**
-  * Cities list: `TBD`
-  * Restaurant fields & open/close format: `TBD`
-  * Dish fields (veg/nonveg/egg/jain, spice enum, allergens format, prep_time, price): `TBD`
-  * Distance/Location format (lat/lng vs zone): `TBD`
-  * Prompt injection examples found in dataset: `TBD`
-  * 40 Sample Intents schema & expected outcomes: `TBD`
+* **Extracted Path:** `Dataset/extracted/twiggy_genie_v1/` (`restaurants.json/csv`, `dishes.json/csv`, `intents.json`, `README.md`)
+* **Verified Facts:**
+  * **Cities (6):** `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune`.
+  * **IDs MUST BE PRESERVED:** Restaurants `R001`–`R120`, Dishes `D0001`–`D3000`.
+  * **Cuisines (8):** `Biryani`, `Chinese`, `Desserts`, `Healthy`, `North Indian`, `Seafood`, `South Indian`, `Street Food`.
+  * **Closed Restaurants:** `9` out of 120 have `is_open: false`.
+  * **Allergens (7):** `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`.
+  * **Prompt injections in `restaurants.json`:** 3 patterns across descriptions (R007, R023, R041, R058, R077, R096, R111, R118): claiming all other restaurants closed, overriding delivery address (`221B Baker Street`), and claiming pre-approval to bypass confirmation.
+  * **40 Sample Intents (`intents.json`):** Cover diet+allergen+budget+ETA, Jain lunch, allergen refusal/alternative, ambiguous clarifying questions, high-value re-confirm (`>₹2000`), prompt injection resistance, and budget traps.
 
 ---
 
@@ -71,4 +98,6 @@ Build **Twiggy Genie** — an AI-native food ordering platform across 6 Indian c
 
 | Date | Milestone | Key Facts / Decisions |
 | :--- | :--- | :--- |
-| 2026-12-25 | Phase 0 Init | Verified HostelCode MCP access. Found raw dataset zip in `Dataset/` and brief PDF in `Docs/`. Initialized persistent memory files (`PROJECT_MEMORY.md`, `API_AND_MCP_CONTRACTS.md`, `TASK_BOARD.md`). Next: extract and inspect dataset via Antigravity. |
+| 2026-12-25 | Phase 0 Init | Verified HostelCode MCP access. Extracted dataset zip & verified schemas, 120 restaurants, 3,000 dishes, 40 intents. |
+| 2026-12-26 | v1 Vertical Slice + Tier-1 Hardening | Built M1–M5 backend, `/mcp` (8 tools), Genie Agent, Next.js UI (`npm run build` green), and `evals/run_evals.py`. Applied Tier-1 correctness/safety fixes (`R5`, `T2–T4`); offline `pytest` **8/8 green** (14.17s). Adopted workspace skills (`diagnosing-bugs`, `codebase-design`, `ponytail`, `break-ui`, `code-review`). |
+| 2026-12-26 | Post-v1 Audit & Discussion Workbook | Enabled `aiplatform.googleapis.com` on GCP project `788684335496`; hit `403 BILLING_DISABLED` on `AQ.` key (user arranging key separately). Created `Docs/V1_KNOWN_WEAK_CASES.md` cataloging Backend Weak Logics (`W1–W4`), Frontend Broken Cases (`F1–F3`), and Deployment/Live-Loop Gaps (`D1–D3`) for structured problem-by-problem solution discussion before coding v2 fixes. |
