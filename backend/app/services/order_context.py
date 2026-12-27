@@ -9,14 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import CITY_ALIASES, normalize_city
-from ..guardrails import ALLERGEN_ALIASES, evaluate_dish_safety, normalize_allergen
+from ..guardrails import ALLERGEN, ALLERGEN_ALIASES, evaluate_dish_safety, normalize_allergen
 from ..models import Cart, CartContext, Dish, User
 
 Diet = Literal["nonveg", "eggetarian", "veg", "jain"]
 Recipient = Literal["self", "friend", "shared"]
 # Each subsequent diet is a subset of the preceding diet in check_diet_compatibility.
 DIETS = ["nonveg", "eggetarian", "veg", "jain"]
-ALLERGEN = r"\b(?:" + "|".join(sorted(map(re.escape, ALLERGEN_ALIASES), key=len, reverse=True)) + r")\b"
 DIET = r"\b(non[ -]?veg(?:etarian)?|veg(?:etarian)?|jain|eggetarian)\b"
 CITY = re.compile(r"\b(?:" + "|".join(CITY_ALIASES) + r")\b", re.I)
 
@@ -54,7 +53,7 @@ class OrderContext(Preferences):
         return evaluate_dish_safety(
             user_diet=self.diet or "nonveg", user_allergens=self.allergens,
             dish_veg_type=dish.veg_type, jain_friendly=dish.jain_friendly,
-            dish_allergens=dish.allergens,
+            dish_allergens=dish.allergens, dish_name=dish.name,
         )
 
 
