@@ -112,7 +112,8 @@ async def begin_turn(
             return Decision("Checkout cancelled. Your cart is unchanged.")
         return Decision("No order placed.", preview)
     conf = await db.get(OrderConfirmation, preview["confirmation_id"])
-    if (not conf or conf.used_at or conf.invalidated_at or conf.total_amount != preview["total_amount"]
+    if (not conf or conf.user_id != user.id or conf.used_at or conf.invalidated_at
+            or conf.total_amount != preview["total_amount"] or conf.notes != preview["notes"]
             or conf.delivery_address != preview["delivery_address"]):
         return stale
     expiry = conf.expires_at
