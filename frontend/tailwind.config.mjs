@@ -3,13 +3,18 @@ export default {
   content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['"DM Sans Variable"', 'system-ui', 'sans-serif'],
+        display: ['"Fraunces Variable"', 'Georgia', 'serif'],
+      },
       colors: {
         twiggy: {
-          orange: "#FC8019",
-          amber: "#FF9F43",
-          dark: "#0F1115",
-          card: "#171A21",
-          border: "#262B36",
+          ink: "#29251f",
+          muted: "#736d64",
+          line: "#e7e2d9",
+          cream: "#faf8f3",
+          orange: "#d33d1b",
+          peach: "#fff0e8",
         },
       },
     },

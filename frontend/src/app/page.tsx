@@ -2,18 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bot,
-  CheckCircle2,
-  Clock,
-  Loader2,
-  Mic,
-  MicOff,
-  PlusCircle,
-  Send,
-  Settings2,
-  ShieldCheck,
-  Sparkles,
-  User as UserIcon,
+  ArrowUp, ArrowUpRight, CheckCircle2, ChevronDown, Clock, Loader2,
+  MapPin, Mic, MicOff, Plus, ShieldCheck, ShoppingBag, Sparkles, User as UserIcon,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -178,7 +168,10 @@ export default function GeniePage() {
 
   // Auto-scroll chat feed
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (messages.length) {
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      messagesEndRef.current?.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth" });
+    }
   }, [messages]);
 
   const activeOrder = orders.find(o => !terminal(o)) ?? orders[0];
@@ -408,76 +401,42 @@ export default function GeniePage() {
   };
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-[#0F1115]">
-      {/* HEADER BAR */}
-      <header className="flex items-center justify-between border-b border-[#262B36] bg-[#13161D] px-2 sm:px-5 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#FC8019] to-amber-500 text-black font-black shadow-lg shadow-[#FC8019]/20">
-            TG
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-bold tracking-tight text-white">Twiggy Genie</h1>
-              <span className="hidden sm:inline rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                MCP Live
-              </span>
-            </div>
-            <p className="hidden sm:block text-[11px] text-slate-400">
-              Safe AI food ordering · Code-enforced guardrails
-            </p>
-          </div>
+    <div className="flex h-dvh flex-col overflow-hidden">
+      <header className="flex items-center justify-between gap-2 border-b border-twiggy-line bg-white px-4 pb-2 pt-[calc(.5rem+env(safe-area-inset-top))] sm:px-7 sm:pb-4 sm:pt-[calc(1rem+env(safe-area-inset-top))]">
+        <div className="flex shrink-0 items-center gap-2">
+          <img src="/genie.svg" alt="" className="size-9 sm:size-11" />
+          <span className="font-display text-xl font-bold tracking-[-.045em] sm:text-2xl">Twiggy <em className="text-twiggy-orange">Genie</em></span>
         </div>
-
-        {/* Active User Profile Badges + Controls */}
-        <div className="flex items-center gap-2">
-          {user && (
-            <button
-              type="button"
-              onClick={() => setProfileOpen(true)}
-              className="hidden md:flex items-center gap-2 rounded-xl border border-[#262B36] bg-[#0F1115] px-3 py-1.5 text-xs hover:border-[#FC8019]/60 transition-colors"
-            >
-              <span className="text-slate-400">Profile</span>
-              <span className="font-medium text-white">{user.city}</span>
-              <span className="text-slate-600">•</span>
-              <span className="uppercase text-[10px] font-semibold text-emerald-400">{user.diet}</span>
-              {user.allergens.length > 0 && (
-                <>
-                  <span className="text-slate-600">•</span>
-                  <span className="text-rose-300">No {user.allergens.join(", ")}</span>
-                </>
-              )}
-              <span className="text-slate-600">•</span>
-              <span className="text-amber-300">₹{user.budget}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setSessionId(null);
-              setMessages([]);
-            }}
-            className="rounded-xl border border-[#262B36] bg-[#0F1115] p-2 text-slate-400 hover:text-white"
-            title="Start new chat"
-            disabled={sending}
-          >
-            <PlusCircle className="h-4 w-4" />
+        <div className="flex min-w-0 items-center gap-1 sm:gap-4">
+          {user && <button onClick={() => setProfileOpen(true)}
+            className="hidden min-h-11 min-w-0 items-center gap-2 rounded-xl px-2 text-sm font-medium hover:bg-twiggy-cream sm:flex">
+            <MapPin className="size-4 shrink-0 text-twiggy-orange"/>
+            <span>{user.city}</span>
+            <span className="hidden min-w-0 items-center gap-2 border-l border-twiggy-line pl-3 text-[13px] lg:flex">
+              <ShieldCheck className="size-4 shrink-0 text-emerald-700"/>
+              <span className="capitalize">{user.diet}</span>
+              {!!user.allergens.length && <span className="truncate">· No {user.allergens.join(", ").replaceAll("_"," ")}</span>}
+              <span className="shrink-0">· ₹{user.budget}</span>
+            </span>
+            <ChevronDown className="size-4 shrink-0 text-twiggy-muted"/>
+          </button>}
+          <button onClick={() => { setSessionId(null); setMessages([]); }} disabled={sending}
+            title="Start new chat" aria-label="Start new chat"
+            className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border-twiggy-line px-3 text-sm font-semibold hover:bg-twiggy-cream sm:border sm:px-4">
+            <Plus className="size-4"/><span className="hidden sm:inline">New chat</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setProfileOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#262B36] bg-[#0F1115] px-3 py-2 text-xs font-medium text-slate-200 hover:border-[#FC8019]/60"
-          >
-            <Settings2 className="h-3.5 w-3.5 text-[#FC8019]" />
-            <span className="hidden sm:inline">Profile &amp; Token</span>
-            <span className="sr-only sm:hidden">Profile</span>
+          <button onClick={() => setProfileOpen(true)} aria-label="Profile & Token" title="Profile & Token"
+            className="flex min-h-11 shrink-0 items-center gap-2 text-sm font-semibold">
+            <span className="grid size-10 place-items-center rounded-full bg-twiggy-peach text-twiggy-orange">
+              {user?.name?.trim().split(/\s+/).slice(0,2).map(n => Array.from(n)[0]).join("").toUpperCase() || <UserIcon className="size-5"/>}
+            </span>
+            <span className="hidden md:inline">Profile &amp; Token</span>
           </button>
         </div>
       </header>
 
       {bootError && (
-        <div role="alert" className="bg-rose-950/70 border-b border-rose-500/40 px-5 py-2 text-xs text-rose-200">
+        <div role="alert" className="border-b border-rose-200 bg-rose-50 px-5 py-3 text-center text-sm text-rose-900">
           {bootError}
           <button className="ml-3 font-bold underline" onClick={() => expired ? setProfileOpen(true) : setRetry(n => n + 1)}>
             {expired ? "Sign in" : "Retry"}
@@ -486,13 +445,13 @@ export default function GeniePage() {
       )}
       {notice && (
         <div role="status" className={`flex items-center justify-center gap-2 px-3 py-2 text-sm ${notice.error
-          ? "bg-rose-950 text-rose-200" : "bg-emerald-950 text-emerald-200"}`}>
+          ? "bg-rose-50 text-rose-900" : "bg-emerald-50 text-emerald-900"}`}>
           {!notice.error && <CheckCircle2 className="h-4 w-4" />}{notice.text}
         </div>
       )}
 
       {/* MAIN TWO-COLUMN WORKSPACE */}
-      <div className="grid flex-1 min-h-0 grid-rows-[minmax(0,1fr)] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid flex-1 min-h-0 grid-rows-[minmax(0,1fr)] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_370px]">
         {/* LEFT: STREAMING GENIE CHAT */}
         <main className={`min-h-0 flex-col ${panelOpen ? "hidden lg:flex" : "flex"}`}>
           {cart?.order_context && (cart.order_context.max_total != null || cart.order_context.recipient !== "self" || cart.conflicts?.length > 0) && (
@@ -500,52 +459,51 @@ export default function GeniePage() {
               <OrderRequirements context={cart.order_context} />
               {cart.conflicts.map(item => (
                 <button key={item.dish_id} onClick={() => handleCartQty(item.dish_id, 0)}
-                  className="py-2 pr-2 text-xs text-rose-300 underline">Remove {item.name} to resolve conflict</button>
+                  className="py-2 pr-2 text-xs text-rose-700 underline">Remove {item.name} to resolve conflict</button>
               ))}
             </div>
           )}
-          <div className="flex-1 overflow-y-auto px-4 py-6 md:px-8">
-            <div className="mx-auto max-w-3xl space-y-5">
+          <div className="flex flex-1 flex-col overflow-y-auto px-4 py-3 sm:py-5 md:px-8">
+            <div className={messages.length ? "mx-auto w-full max-w-3xl space-y-5" : "m-auto w-full max-w-3xl"}>
               {messages.length === 0 && (
-                <div className="rounded-2xl border border-[#262B36] bg-[#13161D] p-6 space-y-4">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex items-center gap-2 text-[#FC8019]">
-                      <Sparkles className="h-5 w-5" />
-                      <span className="text-sm font-semibold">
-                        {suggestions?.meal_context.meal_slot || "Meal"} Genie is ready
-                      </span>
-                    </div>
-                    {suggestions && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2.5 py-1 text-[11px] text-slate-400">
-                        <Clock className="h-3 w-3" /> {suggestions.meal_context.ist_time}
-                      </span>
-                    )}
+                <section className="text-center">
+                  <div className="feast" aria-hidden="true">
+                    <span/><span/><span/>
                   </div>
-
-                  <p className="text-sm text-slate-300 leading-relaxed">
-                    Order in <strong className="text-white">English, Hinglish, or Voice</strong>.
-                    Every MCP tool call is visible, your diet &amp; allergens are enforced in code,
-                    and nothing gets placed until you preview and say <strong className="text-white">yes</strong>.
+                  <h1 className="font-display text-[clamp(1.65rem,8.5vw,2.4rem)] font-semibold leading-[1.1] tracking-[-.045em] sm:text-[clamp(2.4rem,4vw,3.8rem)]">
+                    What are you <em className="text-twiggy-orange">craving?</em>
+                  </h1>
+                  <p className="mx-auto mt-3 max-w-md text-balance text-sm leading-relaxed text-twiggy-muted sm:mt-4 sm:text-base">
+                    Type or speak in English or Hinglish. <br/>
+                    I’ll check your diet, allergies and budget.
                   </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                    {(
-                      suggestions?.quick_prompts || [
-                        "Order something spicy under ₹300 that arrives in 30 minutes",
-                        "Bhai kuch spicy veg bhej do under ₹300",
-                      ]
-                    ).map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        onClick={() => handleSend(prompt)}
-                        className="rounded-xl border border-[#262B36] bg-[#0F1115] px-3.5 py-2.5 text-left text-xs text-slate-200 hover:border-[#FC8019]/70 hover:bg-[#FC8019]/5 transition-colors"
-                      >
-                        “{prompt}”
+                  {user && <button onClick={() => setProfileOpen(true)}
+                    className="mx-auto mt-1 flex min-h-11 flex-wrap items-center justify-center gap-x-1.5 rounded-2xl text-xs font-medium hover:bg-white sm:text-sm lg:hidden">
+                    <ShieldCheck className="size-4 text-emerald-700"/>
+                    <span className="sm:hidden">{user.city} · </span>
+                    <span className="capitalize">{user.diet}</span>
+                    {!!user.allergens.length && <span>· No {user.allergens.join(", ").replaceAll("_"," ")}</span>}
+                    <span>· ₹{user.budget}</span><ChevronDown className="size-3.5"/>
+                  </button>}
+                  <div className="mb-2 mt-3 flex items-center gap-2 text-sm font-semibold sm:mb-3 sm:mt-7 lg:mt-12">
+                    <Sparkles className="size-4 text-twiggy-orange"/>
+                    {suggestions ? suggestions.meal_context.meal_slot + " ideas" : "Try asking"}
+                    {suggestions && <span className="ml-auto flex items-center gap-1 text-xs font-normal text-twiggy-muted">
+                      <Clock className="size-3.5"/>{suggestions.meal_context.ist_time}
+                    </span>}
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 sm:gap-3">
+                    {(suggestions?.quick_prompts || [
+                      "Order something spicy under ₹300 that arrives in 30 minutes",
+                      "Bhai kuch spicy veg bhej do under ₹300",
+                    ]).map(prompt => (
+                      <button key={prompt} onClick={() => handleSend(prompt)} disabled={!token}
+                        className="flex min-h-11 items-center justify-between gap-3 rounded-2xl border border-twiggy-line bg-white px-4 py-2.5 text-left text-sm font-medium leading-5 shadow-sm transition-colors hover:border-orange-300 sm:p-5 sm:odd:last:col-span-2">
+                        {prompt}<ArrowUpRight className="size-4 shrink-0 text-twiggy-orange"/>
                       </button>
                     ))}
                   </div>
-                </div>
+                </section>
               )}
 
               {messages.map((msg) => (
@@ -554,14 +512,14 @@ export default function GeniePage() {
                   className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                 >
                   {msg.role === "assistant" && (
-                    <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#FC8019]/15 text-[#FC8019]">
-                      <Bot className="h-4 w-4" />
+                    <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center">
+                      <img src="/genie.svg" alt="Genie" className="size-7" />
                     </div>
                   )}
 
                   <div
-                    className={`max-w-[85%] space-y-2 ${
-                      msg.role === "user" ? "items-end" : "items-start"
+                    className={`min-w-0 max-w-[90%] [overflow-wrap:anywhere] space-y-2 ${
+                      msg.approval === pending && pending ? "w-full sm:max-w-lg" : ""
                     }`}
                   >
                     {msg.role === "assistant" && msg.toolTrace.length > 0 && (
@@ -575,13 +533,13 @@ export default function GeniePage() {
                     <div
                       className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                         msg.role === "user"
-                          ? "bg-[#FC8019] text-black font-medium"
-                          : "border border-[#262B36] bg-[#151922] text-slate-100"
+                          ? "bg-twiggy-peach text-twiggy-ink font-medium"
+                          : "border border-twiggy-line bg-white text-twiggy-ink"
                       }`}
                     >
                       {(msg.role === "assistant" ? plainReply(msg.content) : msg.content) || (
-                        <span className="inline-flex items-center gap-2 text-xs text-slate-400">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FC8019]" />
+                        <span className="inline-flex items-center gap-2 text-xs text-twiggy-muted">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-twiggy-orange" />
                           Genie is checking Twiggy MCP tools...
                         </span>
                       )}
@@ -589,7 +547,7 @@ export default function GeniePage() {
 
                     {msg.repeat_approval_id && msg === messages.at(-1) && (
                       <button type="button" disabled={sending || recording || transcribing}
-                        className="mt-2 rounded-xl border border-slate-600 px-3 py-2 text-sm"
+                        className="mt-2 min-h-11 rounded-xl border border-twiggy-line bg-white px-4 py-2 text-sm font-semibold hover:border-twiggy-orange"
                         onClick={() => handleSend("Order again")}>Order again</button>
                     )}
                     {msg.approval && msg.approval === pending && (
@@ -600,18 +558,18 @@ export default function GeniePage() {
                     )}
 
                     {msg.role === "assistant" && msg.meta && (
-                      <div className="flex items-center gap-3 px-1 text-[10px] font-mono text-slate-500">
-                        <span className="inline-flex items-center gap-1 text-emerald-500/80">
+                      <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-twiggy-muted">
+                        <span className="inline-flex items-center gap-1 text-emerald-700">
                           <ShieldCheck className="h-3 w-3" /> Guardrails verified
                         </span>
-                        <span>{msg.meta.tool_calls_count} MCP calls</span>
+                        <span>{msg.meta.tool_calls_count} MCP {msg.meta.tool_calls_count === 1 ? "call" : "calls"}</span>
                         <span>{(msg.meta.latency_ms || 0) / 1000}s</span>
                       </div>
                     )}
                   </div>
 
                   {msg.role === "user" && (
-                    <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200">
+                    <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-twiggy-muted">
                       <UserIcon className="h-4 w-4" />
                     </div>
                   )}
@@ -622,45 +580,47 @@ export default function GeniePage() {
           </div>
 
           {/* COMPOSER */}
-          <div className="border-t border-[#262B36] bg-[#13161D] px-4 py-3 md:px-8">
+          <div className="px-3 pb-3 pt-2 md:px-8 md:pb-6">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 handleSend();
               }}
-              className="mx-auto flex max-w-3xl items-center gap-2"
+              className="composer mx-auto flex max-w-3xl items-center rounded-[24px] border border-twiggy-line bg-white p-2 sm:p-3"
             >
               <button
                 type="button"
                 onClick={() => setTtsEnabled((v) => !v)}
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                className={`grid size-11 shrink-0 place-items-center rounded-full transition-colors ${
                   ttsEnabled
-                    ? "border-[#FC8019] bg-[#FC8019]/15 text-[#FC8019]"
-                    : "border-[#262B36] bg-[#0F1115] text-slate-400 hover:border-[#FC8019]/70 hover:text-white"
+                    ? "bg-twiggy-peach text-twiggy-orange"
+                    : "text-twiggy-muted hover:bg-twiggy-cream"
                 }`}
+                aria-pressed={ttsEnabled}
                 title={ttsEnabled ? "Voice reply ON" : "Enable voice reply (TTS)"}
                 aria-label={ttsEnabled ? "Disable voice reply" : "Enable voice reply"}
               >
-                {ttsEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                {ttsEnabled ? <Volume2 className="size-[19px]" /> : <VolumeX className="size-[19px]" />}
               </button>
 
               <button
                 type="button"
                 onClick={handleToggleVoice}
                 disabled={sending || transcribing || editingAddress || !token}
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                className={`grid size-11 shrink-0 place-items-center rounded-full transition-colors ${
                   recording
-                    ? "border-rose-500 bg-rose-500/20 text-rose-300 animate-pulse"
-                    : "border-[#262B36] bg-[#0F1115] text-slate-300 hover:border-[#FC8019]/70 hover:text-white"
+                    ? "bg-rose-100 text-rose-700 motion-safe:animate-pulse"
+                    : "text-twiggy-muted hover:bg-twiggy-cream"
                 }`}
+                aria-pressed={recording}
                 title={recording ? "Stop & transcribe voice" : "Speak in English or Hinglish"}
               >
                 {transcribing ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-[#FC8019]" />
+                  <Loader2 className="h-4 w-4 animate-spin text-twiggy-orange" />
                 ) : recording ? (
-                  <MicOff className="h-4 w-4" />
+                  <MicOff className="size-[19px]" />
                 ) : (
-                  <Mic className="h-4 w-4" />
+                  <Mic className="size-[19px]" />
                 )}
               </button>
 
@@ -671,23 +631,26 @@ export default function GeniePage() {
                 disabled={sending || editingAddress || !token}
                 placeholder={
                   recording
-                    ? "Listening... click mic to send"
-                    : editingAddress ? "Use the address form above or cancel checkout"
-                    : pending?.second_step ? `Confirm ₹${pending.preview.total_amount}, No, or describe a change`
-                    : pending ? "Reply Yes, No, or describe a change" : "Ask Genie: 'spicy veg under ₹300 in 30 mins' or 'make it two'..."
+                    ? "Listening…"
+                    : editingAddress ? "Edit address"
+                    : pending?.second_step ? `Confirm ₹${pending.preview.total_amount}`
+                    : pending ? "Yes, No or edit…" : "Ask Genie…"
                 }
-                className="min-w-0 h-11 flex-1 rounded-xl border border-[#262B36] bg-[#0F1115] px-4 text-sm text-white placeholder:text-slate-500 focus:border-[#FC8019] focus:outline-none disabled:opacity-50"
+                aria-label="Message Genie" className="h-11 min-w-0 flex-1 px-1 bg-transparent text-base placeholder:text-stone-500 focus:outline-none sm:px-3"
               />
 
               <button
                 type="submit"
                 disabled={sending || editingAddress || !input.trim() || !token}
-                className="flex h-11 items-center gap-1.5 rounded-xl bg-[#FC8019] px-4 text-sm font-semibold text-black hover:bg-[#ff9033] disabled:opacity-40 transition-colors"
+                aria-label="Send" className="grid size-11 shrink-0 place-items-center rounded-full bg-twiggy-orange text-white hover:bg-orange-800 disabled:bg-[#eb714a]"
               >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                <span className="hidden sm:inline">Send</span>
+                {sending ? <Loader2 className="size-5 motion-safe:animate-spin" /> : <ArrowUp className="size-5" />}
               </button>
             </form>
+            <p className="mt-2 text-center text-xs text-twiggy-muted sm:mt-3">
+              <span className="hidden sm:inline">You can inspect each MCP tool call in chat. </span>
+              You’ll review every order before it’s placed.
+            </p>
           </div>
         </main>
 
@@ -706,9 +669,9 @@ export default function GeniePage() {
       </div>
 
       {token && <button type="button" aria-expanded={panelOpen}
-        className="lg:hidden flex items-center justify-between bg-[#FC8019] text-black px-5 py-3 text-sm font-semibold"
+        className="lg:hidden flex items-center justify-between bg-twiggy-ink text-white px-5 py-3 pb-[calc(12px+env(safe-area-inset-bottom))] text-sm font-semibold"
         onClick={() => setPanelOpen(open => !open)}>
-        <span>{panelOpen ? "Back to chat" : "View cart & orders"}</span>
+        <span className="flex items-center gap-2"><ShoppingBag className="size-4"/>{panelOpen ? "Back to chat" : "View cart & orders"}</span>
         <span>{cart && !cart.is_empty ? "₹" + cart.total_amount : trackingId ? "Track order" : ""}</span>
       </button>}
       {profileOpen && <AuthProfileModal

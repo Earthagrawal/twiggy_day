@@ -4,12 +4,25 @@ import { useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   Loader2,
   ShieldAlert,
-  Wrench,
 } from "lucide-react";
 import type { ToolTraceItem } from "@/lib/api";
+
+function ToolData({ label, data }: { label: string; data: Record<string, unknown> }) {
+  return (
+    <div>
+      <p className="mb-1.5 font-semibold text-twiggy-muted">{label}</p>
+      <pre
+        tabIndex={0}
+        aria-label={label}
+        className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-twiggy-cream p-2.5 font-mono leading-5 [overflow-wrap:anywhere]"
+      >
+        {JSON.stringify(data, null, 2)}
+      </pre>
+    </div>
+  );
+}
 
 export function ToolTraceCard({ trace }: { trace: ToolTraceItem }) {
   const [open, setOpen] = useState(false);
@@ -20,68 +33,40 @@ export function ToolTraceCard({ trace }: { trace: ToolTraceItem }) {
 
   return (
     <div
-      className={`rounded-xl border text-xs transition-colors ${
-        isBlocked
-          ? "border-rose-500/40 bg-rose-950/25"
-          : isRunning
-          ? "border-amber-500/40 bg-amber-950/20"
-          : "border-[#262B36] bg-[#13161D]"
+      className={`min-w-0 rounded-xl border text-xs text-twiggy-ink ${
+        isBlocked ? "border-red-200 bg-red-50" : "border-twiggy-line bg-white"
       }`}
     >
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
+        className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left sm:min-h-9 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-black/[.025]"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          {isRunning ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400 shrink-0" />
-          ) : isBlocked ? (
-            <ShieldAlert className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-          )}
-
-          <span className="inline-flex items-center gap-1 font-mono font-medium text-slate-200 truncate">
-            <Wrench className="h-3 w-3 text-[#FC8019]" />
-            {trace.name}
-          </span>
-
+        {isRunning ? (
+          <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 text-twiggy-orange motion-safe:animate-spin" />
+        ) : isBlocked ? (
+          <ShieldAlert aria-hidden="true" className="h-4 w-4 shrink-0 text-red-700" />
+        ) : (
+          <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-700" />
+        )}
+        <span className="sr-only">{isRunning ? "Running" : isBlocked ? "Failed" : "Completed"} MCP tool</span>
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 font-mono [overflow-wrap:anywhere]">
+          <span>{trace.name}</span>
           {errorCode && (
-            <span className="rounded-md bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300 shrink-0">
-              {errorCode}
-            </span>
+            <span className="font-semibold text-red-800">{errorCode}</span>
           )}
-        </div>
-
-        <div className="flex items-center gap-2 text-slate-400 shrink-0">
-          {typeof trace.latency_ms === "number" && !isRunning && (
-            <span className="font-mono text-[10px]">{trace.latency_ms}ms</span>
-          )}
-          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        </div>
+        </span>
+        {typeof trace.latency_ms === "number" && !isRunning && (
+          <span className="shrink-0 tabular-nums text-twiggy-muted">{trace.latency_ms} ms</span>
+        )}
+        <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-twiggy-muted ${open ? "rotate-180" : ""}`} />
       </button>
 
       {open && (
-        <div className="border-t border-[#262B36] px-3 py-2 space-y-2 font-mono text-[11px]">
-          <div>
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1">
-              MCP Arguments
-            </div>
-            <pre className="overflow-x-auto rounded-lg bg-black/40 p-2 text-slate-300">
-              {JSON.stringify(trace.args || {}, null, 2)}
-            </pre>
-          </div>
-          {trace.result && (
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1">
-                MCP Tool Response
-              </div>
-              <pre className="max-h-48 overflow-auto rounded-lg bg-black/40 p-2 text-slate-300">
-                {JSON.stringify(trace.result, null, 2)}
-              </pre>
-            </div>
-          )}
+        <div className="space-y-3 rounded-b-xl border-t border-twiggy-line bg-white p-3">
+          <ToolData label="MCP Arguments" data={trace.args || {}} />
+          {trace.result && <ToolData label="MCP Tool Response" data={trace.result} />}
         </div>
       )}
     </div>

@@ -2,21 +2,61 @@
 @tailwind components;
 @tailwind utilities;
 
-* {
-  box-sizing: border-box;
+@layer base {
+  html { -webkit-tap-highlight-color: transparent; }
+  button { touch-action: manipulation; }
+  button:focus-visible { outline: 2px solid #c83b19; outline-offset: 2px; }
+  * { scrollbar-width: thin; scrollbar-color: #d7d1c9 transparent; }
+  @media (prefers-reduced-motion: no-preference) {
+    button { transition: scale 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+    button:enabled:active { scale: .98; }
+  }
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+.composer {
+  box-shadow: 0 4px 16px #5330110a, 0 2px 4px #53301106;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
+.composer:focus-within { border-color: #df431d; }
+
+/* Three quadrants of the transparent dish sheet, with the curry in front. */
+.feast {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0 auto 1rem;
+  width: min(90%, 420px, 49dvh);
 }
-::-webkit-scrollbar-thumb {
-  background: #2b3140;
-  border-radius: 999px;
+.feast span {
+  width: 34%;
+  aspect-ratio: 1;
+  background: url(/dishes.webp) left bottom / 200% 200% no-repeat;
+  filter: drop-shadow(0 6px 4px #6c361416);
+  transform: rotate(-10deg);
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #3d4559;
+.feast span:nth-child(2) {
+  width: 46%;
+  margin: 0 -7%;
+  background-position: left top;
+  transform: translateY(-7%);
+  z-index: 1;
+}
+.feast span:last-child {
+  background-position: right top;
+  transform: rotate(12deg);
+}
+
+@media (max-width: 639px) {
+  .feast {
+    width: min(88%, 39dvh);
+    margin-bottom: .5rem;
+  }
+}
+@media (max-height: 670px) {
+  .feast { width: min(80%, 30dvh); }
+}
+@media (max-height: 640px) and (max-width: 639px) {
+  .feast { width: 23dvh; margin-bottom: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation: none !important; }
 }

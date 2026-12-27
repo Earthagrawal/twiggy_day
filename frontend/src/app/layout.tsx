@@ -1,10 +1,22 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import "@fontsource-variable/dm-sans";
+import "@fontsource-variable/fraunces";
+import "@fontsource-variable/fraunces/wght-italic.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Twiggy Genie — AI Food Ordering over MCP",
+  title: "Twiggy Genie — Your food assistant",
+  icons: { icon: "/genie.svg" },
   description:
-    "Order food across 6 Indian cities with strict code-enforced diet & allergen guardrails over MCP.",
+    "Find food, review your cart and track your order in English or Hinglish, by text or voice.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
+  themeColor: "#faf8f3",
 };
 
 export default function RootLayout({
@@ -14,7 +26,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="bg-[#0F1115] text-slate-100 antialiased selection:bg-[#FC8019]/30 selection:text-white">
+      <body className="bg-twiggy-cream font-sans text-twiggy-ink antialiased selection:bg-orange-200">
         {children}
       </body>
     </html>
