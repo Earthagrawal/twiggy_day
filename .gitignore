@@ -3,6 +3,9 @@
 __pycache__/
 *.py[cod]
 *.db
+*.sqlite
+*-wal
+*-shm
 *.sqlite3
 .pytest_cache/
 
@@ -25,3 +28,5 @@ Thumbs.db
 .vscode/
 .idea/
 evals/results/*.json
+
+.search/
