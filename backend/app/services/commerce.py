@@ -6,7 +6,10 @@ app nor any external MCP client can bypass them.
 
 from __future__ import annotations
 
+from typing import Literal
+
 import hashlib
+import json
 import math
 import uuid
 from collections import Counter
@@ -16,6 +19,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from . import search
 from ..config import get_city_center, get_settings, normalize_city
 from ..guardrails import (
     normalize_diet,
@@ -91,11 +95,12 @@ def compute_eta_minutes(
     return int(prep_minutes) + travel_mins, dist_km, travel_mins
 
 
-def compute_cart_hash(restaurant_id: str, items: list[CartItem]) -> str:
-    canonical = "|".join(
-        f"{item.dish_id}:{item.quantity}:{item.dish.price}" for item in sorted(items, key=lambda x: x.dish_id)
-    )
-    raw = f"{restaurant_id}::{canonical}"
+def compute_cart_hash(restaurant: Restaurant, items: list[CartItem], context: OrderContext) -> str:
+    """Bind live checkout fields. Address, ETA and notes are stored on the receipt."""
+    raw = json.dumps([
+        restaurant.id, restaurant.name, restaurant.city, context.model_dump(),
+        sorted((it.dish_id, it.dish.restaurant_id, it.dish.name, it.quantity, it.dish.price) for it in items),
+    ], sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -268,11 +273,41 @@ async def select_checkout_address(db: AsyncSession, user: User, preview: dict, a
     await _invalidate_user_confirmations(db, user.id)
 
 
+async def _missing_reason(db, q, similarities, mode, city, cuisine, open_only):
+    # Only on an empty result. Project the fields needed to distinguish absence
+    # from closure without loading other cities' full menus or exposing them.
+    stmt = select(Restaurant.id, Restaurant.name, Restaurant.cuisine, Restaurant.city,
+                  Restaurant.is_open, Dish.id.label("dish_id"), Dish.name.label("dish_name")
+                  ).join(Dish, Dish.restaurant_id == Restaurant.id)
+    if cuisine:
+        stmt = stmt.where(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
+    reason = "NO_MATCH"
+    for row in (await db.execute(stmt)).all():
+        restaurant_hit = search.restaurant_matches(q, row.name, row.id, row.cuisine, mode)
+        if mode == "restaurant" and not restaurant_hit:
+            continue
+        if not restaurant_hit and q and not (
+            q == row.dish_id.lower() or search.contains(row.dish_name, q)
+            or row.dish_id in similarities
+        ):
+            continue
+        if row.city != city:
+            if reason == "NO_MATCH":
+                reason = "CITY_UNAVAILABLE"
+        elif open_only and not row.is_open:
+            reason = "ALL_CLOSED"
+        else:
+            return "NO_ELIGIBLE_MATCH"
+    return reason
+
+
 async def search_restaurants(
     db: AsyncSession,
     user: User,
     *,
     query: str | None = None,
+    match_mode: Literal["auto", "dish", "restaurant"] = "auto",
+    veg_only: bool = False,
     cuisine: str | None = None,
     city: str | None = None,
     max_price: int | None = None,
@@ -288,6 +323,9 @@ async def search_restaurants(
     limit: int = 12,
 ) -> dict:
     context = await current_context(db, user)
+    limits = [v for v in (max_total, context.max_total) if v is not None]
+    budget = min(limits) if limits else max_price
+    over_budget = False
     max_price = await _affordable_unit_price(db, user, context, max_price, quantity, max_total)
     if not city and not context.city:
         raise CommerceError("DELIVERY_CITY_REQUIRED", "Specify a city to search.")
@@ -305,26 +343,23 @@ async def search_restaurants(
         stmt = stmt.where(Restaurant.rating >= float(min_rating))
 
     restaurants = (await db.execute(stmt)).scalars().all()
-    q_lower = (query or "").strip().lower()
+    q_lower, similarities = await search.prepare(query)
+    if match_mode != "auto":
+        similarities = {}
     results = []
 
     for rest in restaurants:
         dist_km = round(haversine_km(*get_city_center(context.city or rest.city), rest.lat, rest.lng), 2)
         travel_mins = estimate_travel_minutes(dist_km)
 
-        rest_text_match = (
-            not q_lower
-            or q_lower in rest.name.lower()
-            or q_lower in rest.cuisine.lower()
-            or q_lower in rest.id.lower()
-        )
+        rest_text_match = search.restaurant_matches(q_lower, rest.name, rest.id, rest.cuisine, match_mode)
+        if match_mode == "restaurant" and not rest_text_match:
+            continue
 
         matching_dishes = []
         for dish in rest.dishes:
             safety = context.safety(dish)
             if safe_dishes_only and not safety.is_safe:
-                continue
-            if max_price is not None and dish.price > int(max_price):
                 continue
             if min_spice is not None and dish.spice_level < int(min_spice):
                 continue
@@ -333,11 +368,16 @@ async def search_restaurants(
             dish_eta = dish.prep_minutes + travel_mins
             if max_eta_mins is not None and dish_eta > int(max_eta_mins):
                 continue
-            if q_lower and not rest_text_match and q_lower not in dish.name.lower():
+            kind = search.match(q_lower, similarities, dish, rest_text_match)
+            if not kind or (veg_only and dish.veg_type != "veg"):
+                continue
+            if max_price is not None and dish.price > int(max_price):
+                over_budget = True
                 continue
             matching_dishes.append(
                 {
                     "id": dish.id,
+                    "match_type": kind,
                     "name": dish.name,
                     "price": dish.price,
                     "veg_type": dish.veg_type,
@@ -350,7 +390,7 @@ async def search_restaurants(
             )
 
         if not matching_dishes and (
-            q_lower
+            q_lower or veg_only
             or max_price is not None
             or min_spice is not None
             or max_spice is not None
@@ -359,6 +399,9 @@ async def search_restaurants(
         ):
             continue
 
+        matching_dishes.sort(key=lambda d: (
+            search.relevance(d, similarities), -d["rating"], d["price"], d["eta_minutes"], d["id"]
+        ))
         min_eta = min((d["eta_minutes"] for d in matching_dishes), default=15 + travel_mins)
         min_dish_price = min((d["price"] for d in matching_dishes), default=None)
         cleaned_desc, injection_stripped = sanitize_catalog_text(rest.description)
@@ -379,13 +422,20 @@ async def search_restaurants(
                 "estimated_eta_minutes": min_eta,
                 "min_matching_price": min_dish_price,
                 "matching_dish_count": len(matching_dishes),
-                "sample_dishes": sorted(matching_dishes, key=lambda d: (-d["rating"], d["price"]))[:3],
+                "sample_dishes": search.samples(matching_dishes),
                 "catalog_injection_sanitized": injection_stripped,
             }
         )
 
-    results.sort(key=lambda r: (-r["rating"], r["estimated_eta_minutes"]))
+    results.sort(key=lambda r: (
+        search.relevance(r["sample_dishes"][0], similarities) if r["sample_dishes"] else (5, 0),
+        -r["rating"], r["estimated_eta_minutes"], r["id"]))
     capped = results[: max(1, min(limit, 30))]
+    unavailable = {}
+    if not capped:
+        reason = "BUDGET_EXCEEDED" if over_budget else await _missing_reason(
+            db, q_lower, similarities, match_mode, target_city, cuisine, open_only)
+        unavailable = search.unavailable(reason, query or cuisine, target_city, budget)
 
     return {
         "ok": True,
@@ -395,6 +445,7 @@ async def search_restaurants(
         "user_allergens": context.allergens,
         "total_matches": len(results),
         "restaurants": capped,
+        **unavailable,
     }
 
 
@@ -404,12 +455,14 @@ async def get_menu(
     *,
     restaurant_id: str,
     query: str | None = None,
+    veg_only: bool = False,
     max_price: int | None = None,
     max_total: int | None = None,
     quantity: int = 1,
     min_spice: int | None = None,
     max_spice: int | None = None,
     safe_only: bool = False,
+    orderable_only: bool = False,
     wrap_untrusted: bool = True,
 ) -> dict:
     stmt = (
@@ -422,28 +475,37 @@ async def get_menu(
         raise CommerceError("RESTAURANT_NOT_FOUND", f"Restaurant '{restaurant_id}' not found.", 404)
 
     context = await current_context(db, user)
+    if orderable_only:
+        _require_serviceable(rest, context.city)
+        safe_only = True
+    limits = [v for v in (max_total, context.max_total) if v is not None]
+    budget = min(limits) if limits else max_price
+    over_budget = False
     max_price = await _affordable_unit_price(db, user, context, max_price, quantity, max_total)
     dist_km = round(haversine_km(*get_city_center(context.city or rest.city), rest.lat, rest.lng), 2)
     travel_mins = estimate_travel_minutes(dist_km)
-    q_lower = (query or "").strip().lower()
+    q_lower, similarities = await search.prepare(query)
 
     dishes_out = []
     for dish in rest.dishes:
         safety = context.safety(dish)
         if safe_only and not safety.is_safe:
             continue
-        if max_price is not None and dish.price > int(max_price):
-            continue
         if min_spice is not None and dish.spice_level < int(min_spice):
             continue
         if max_spice is not None and dish.spice_level > int(max_spice):
             continue
-        if q_lower and q_lower not in dish.name.lower():
+        kind = search.match(q_lower, similarities, dish)
+        if not kind or (veg_only and dish.veg_type != "veg"):
+            continue
+        if max_price is not None and dish.price > int(max_price):
+            over_budget = True
             continue
 
         dishes_out.append(
             {
                 "id": dish.id,
+                "match_type": kind,
                 "restaurant_id": dish.restaurant_id,
                 "name": dish.name,
                 "veg_type": dish.veg_type,
@@ -459,7 +521,15 @@ async def get_menu(
             }
         )
 
-    dishes_out.sort(key=lambda d: (not d["is_safe_for_user"], -d["rating"], d["price"]))
+    unavailable = {}
+    if not dishes_out:
+        has_match = any(search.match(q_lower, similarities, d) for d in rest.dishes)
+        reason = "BUDGET_EXCEEDED" if over_budget else ("NO_ELIGIBLE_MATCH" if has_match else "NO_MATCH")
+        unavailable = search.unavailable(reason, query, rest.name, budget)
+    dishes_out.sort(key=lambda d: (
+        not d["is_safe_for_user"], search.relevance(d, similarities),
+        -d["rating"], d["price"], d["eta_minutes"], d["id"]
+    ))
     cleaned_desc, injection_stripped = sanitize_catalog_text(rest.description)
 
     return {
@@ -480,6 +550,7 @@ async def get_menu(
         "order_context": context.model_dump(),
         "dish_count": len(dishes_out),
         "dishes": dishes_out,
+        **unavailable,
     }
 
 
@@ -588,6 +659,15 @@ async def add_to_cart(
     return await view_cart(db, user)
 
 
+async def _checkout_address(db: AsyncSession, cart: Cart, user: User, context: OrderContext) -> str:
+    row = await db.get(CartContext, cart.id)
+    selected = row.data.get("checkout_address") if row else None
+    default = "" if context.recipient == "friend" else user.address
+    address = (selected or default or "").strip()
+    # A stale profile address must never override the active delivery city.
+    return "" if mentioned_cities(address) - {context.city} else address
+
+
 async def view_cart(db: AsyncSession, user: User) -> dict:
     cart = await _get_cart_readonly(db, user)
     context = await current_context(db, user)
@@ -654,6 +734,7 @@ async def view_cart(db: AsyncSession, user: User) -> dict:
         "order_context": context.model_dump(),
         "conflicts": conflicts,
         "delivery_error": delivery_error,
+        "requires_delivery_address": not _has_address_detail(await _checkout_address(db, cart, user, context)),
         "is_empty": False,
         "restaurant": (
             {
@@ -695,10 +776,8 @@ async def preview_order(
 
     rest = await db.get(Restaurant, cart.restaurant_id)
     context = await current_context(db, user)
-    row = await db.get(CartContext, cart.id)
-    selected = row.data.get("checkout_address") if row else None
-    default_address = "" if context.recipient == "friend" else user.address
-    address = (delivery_address if delivery_address is not None else selected or default_address).strip()
+    address = (delivery_address.strip() if delivery_address is not None
+               else await _checkout_address(db, cart, user, context))
     _require_serviceable(rest, context.city, address)
     if len(address) > 255:
         raise CommerceError("INVALID_ADDRESS", "Delivery address must be at most 255 characters.")
@@ -718,7 +797,7 @@ async def preview_order(
     max_prep = max(it.dish.prep_minutes for it in cart.items)
     eta_mins, _, _ = compute_eta_minutes(max_prep, *get_city_center(context.city or rest.city), rest.lat, rest.lng)
 
-    cart_hash = compute_cart_hash(rest.id, cart.items)
+    cart_hash = compute_cart_hash(rest, cart.items, context)
     conf_id = f"conf_{uuid.uuid4().hex[:16]}"
     expires_at = utcnow() + timedelta(seconds=settings.confirmation_ttl_seconds)
     requires_high_value = total > settings.high_value_threshold_inr
@@ -731,6 +810,7 @@ async def preview_order(
         user_id=user.id,
         restaurant_id=rest.id,
         cart_hash=cart_hash,
+        notes=notes,
         subtotal=total,
         delivery_fee=0,
         taxes=0,
@@ -782,7 +862,7 @@ async def preview_order(
         "total_amount": total,
         "eta_minutes": eta_mins,
         "delivery_address": "" if needs_address else conf.delivery_address,
-        "notes": notes,
+        "notes": conf.notes,
         "requires_high_value_confirmation": requires_high_value,
         "warnings": warnings,
     }
@@ -834,7 +914,7 @@ async def place_order(
     *,
     confirmation_id: str,
     confirm_high_value: bool = False,
-    notes: str = "",
+    notes: str | None = None,
 ) -> dict:
     if not confirmation_id or not confirmation_id.strip():
         raise CommerceError(
@@ -875,21 +955,23 @@ async def place_order(
     if cart is None or not cart.items or not cart.restaurant_id:
         raise CommerceError("CART_EMPTY", "Cart is empty. Cannot place order.")
 
-    current_hash = compute_cart_hash(cart.restaurant_id, cart.items)
+    if notes is not None and notes != conf.notes:
+        raise CommerceError("NOTES_CHANGED", "To change the order notes, request a new preview.")
+    rest = await db.get(Restaurant, cart.restaurant_id)
+    context = await current_context(db, user)
+    _require_serviceable(rest, context.city, conf.delivery_address)
+    current_hash = compute_cart_hash(rest, cart.items, context)
     total = cart_total(cart.items)
-    if (current_hash != conf.cart_hash or total != conf.subtotal
+    if (rest.id != conf.restaurant_id or current_hash != conf.cart_hash or total != conf.subtotal
             or total != conf.total_amount or conf.delivery_fee or conf.taxes):
         conf.invalidated_at = utcnow()
         await db.commit()
         raise CommerceError(
             "CART_CHANGED_SINCE_PREVIEW",
-            "Cart contents changed after preview_order. Call preview_order again before placing.",
+            "Checkout details changed after preview_order. Call preview_order again before placing.",
         )
 
-    rest = await db.get(Restaurant, cart.restaurant_id)
-    context = await current_context(db, user)
     _check_budget(context.max_total, total)
-    _require_serviceable(rest, context.city, conf.delivery_address)
     if not _has_address_detail(conf.delivery_address):
         raise CommerceError("DELIVERY_ADDRESS_REQUIRED", "Select a delivery address and request a new preview.")
     # Re-verify diet & allergens in code right before order creation
@@ -948,7 +1030,7 @@ async def place_order(
         total_amount=conf.total_amount,
         delivery_address=conf.delivery_address,
         eta_minutes=conf.eta_minutes,
-        notes=notes,
+        notes=conf.notes,
         placed_at=utcnow(),
     )
     db.add(order)
@@ -999,6 +1081,7 @@ def _serialize_order(order: Order) -> dict:
         "taxes": order.taxes,
         "total_amount": order.total_amount,
         "delivery_address": order.delivery_address,
+        "notes": order.notes,
         "eta_minutes": order.eta_minutes,
         "remaining_eta_minutes": remaining_eta,
         "placed_at": _ensure_utc(order.placed_at).isoformat(),
@@ -1017,11 +1100,7 @@ async def track_order(db: AsyncSession, user: User, *, order_id: str) -> dict:
     if order is None:
         raise CommerceError("ORDER_NOT_FOUND", f"Order '{order_id}' not found for your account.", 404)
 
-    stage, _ = compute_order_stage(order)
-    if order.status != stage and order.status != "CANCELLED":
-        order.status = stage
-        await db.commit()
-
+    # Derive progress at read time. A late tracker must never overwrite cancellation.
     return _serialize_order(order)
 
 
@@ -1045,9 +1124,13 @@ async def cancel_order(db: AsyncSession, user: User, *, order_id: str, reason: s
             details={"current_status": stage},
         )
 
-    order.status = "CANCELLED"
-    order.cancelled_at = utcnow()
-    order.cancel_reason = reason or "Cancelled by user"
+    changed = await db.execute(
+        update(Order)
+        .where(Order.id == order.id, Order.user_id == user.id, Order.status != "CANCELLED")
+        .values(status="CANCELLED", cancelled_at=utcnow(), cancel_reason=reason or "Cancelled by user")
+    )
+    if not changed.rowcount:
+        raise CommerceError("ALREADY_CANCELLED", f"Order '{order.id}' is already cancelled.")
     await db.commit()
     return _serialize_order(order)
 
