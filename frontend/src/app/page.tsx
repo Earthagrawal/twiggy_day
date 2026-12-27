@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
+  CheckCircle2,
   Clock,
   Loader2,
   Mic,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   cancelOrderApi,
+  ApiError,
   createEvalSession,
   fetchCart,
   fetchOrders,
@@ -40,6 +42,15 @@ import { CheckoutCard } from "@/components/CheckoutCard";
 import { OrderRequirements } from "@/components/OrderRequirements";
 
 const TOKEN_STORAGE_KEY = "twiggy_genie_token";
+
+function terminal(order: OrderSnapshot) {
+  return order.status === "CANCELLED" || order.status === "DELIVERED";
+}
+
+function plainReply(text: string) {
+  return text.replace(/^#{1,6}\s+/gm, "").replace(/^\s*[*-] /gm, "• ")
+    .replace(/(\*\*|__|`|\*)([^\n]+?)\1/g, "$2");
+}
 
 function speakReply(text: string) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -66,7 +77,6 @@ export default function GeniePage() {
   const editingAddress = !!pending && (pending.preview.requires_delivery_address || editingId === pending.id);
   const [cart, setCart] = useState<CartSnapshot | null>(null);
   const [orders, setOrders] = useState<OrderSnapshot[]>([]);
-  const [activeOrder, setActiveOrder] = useState<OrderSnapshot | null>(null);
   const [suggestions, setSuggestions] = useState<SuggestionsPayload | null>(null);
 
   const [input, setInput] = useState("");
@@ -82,97 +92,135 @@ export default function GeniePage() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<BlobPart[]>([]);
 
-  const hydrateUserData = async (tok: string) => {
-    const [prof, crt, ords, sugg] = await Promise.all([
-      fetchProfile(tok),
-      fetchCart(tok),
-      fetchOrders(tok),
-      fetchSuggestions(tok),
-    ]);
-    setUser(prof);
-    setCart(crt);
-    setOrders(ords);
-    setSuggestions(sugg);
-    if (ords.length > 0 && ords[0].status !== "DELIVERED" && ords[0].status !== "CANCELLED") {
-      setActiveOrder(ords[0]);
-    }
-  };
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [expired, setExpired] = useState(false);
+  const [trackingEpoch, setTrackingEpoch] = useState(0);
+  const refreshId = useRef(0);
 
-  // Boot: restore token or auto-provision a fresh guest profile via /api/eval/token
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 5500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const restore = useCallback(async (tok: string) => {
+    const id = ++refreshId.current;
+    const current = () => id === refreshId.current && localStorage.getItem(TOKEN_STORAGE_KEY) === tok;
+    try {
+      const [prof, crt, ords] = await Promise.all([fetchProfile(tok), fetchCart(tok), fetchOrders(tok)]);
+      if (!current()) return;
+      setUser(prof);
+      setCart(crt);
+      setOrders(ords);
+      setToken(tok);
+      setTrackingEpoch(n => n + 1);
+      setBootError(null);
+      setExpired(false);
+      void fetchSuggestions(tok).then(s => { if (current()) setSuggestions(s); }).catch(() => {});
+      return ords;
+    } catch (err) {
+      if (!current()) return;
+      if (err instanceof ApiError && err.status === 401) {
+        setToken(null);
+        setUser(null);
+        setOrders([]);
+        setCart(null);
+        setMessages([]);
+        setSessionId(null);
+        setSuggestions(null);
+        setExpired(true);
+        setBootError("Session expired. Sign in or choose a new guest profile.");
+      } else {
+        setBootError("Couldn’t refresh your cart and orders. Your session is saved.");
+      }
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    async function boot() {
       try {
-        const saved = typeof window !== "undefined" ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
-        if (saved) {
-          try {
-            await hydrateUserData(saved);
-            if (!cancelled) setToken(saved);
-            return;
-          } catch {
-            localStorage.removeItem(TOKEN_STORAGE_KEY);
-          }
+        const saved = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (saved) return await restore(saved);
+        if (localStorage.getItem("twiggy_signed_out")) {
+          setExpired(true);
+          setBootError("Signed out on this device.");
+          return;
         }
         const created = await createEvalSession({
-          name: "Genie Guest",
-          city: "Bengaluru",
-          address: "Indiranagar, Bengaluru",
-          diet: "veg",
-          allergens: ["peanut"],
-          budget: 500,
+          name: "Genie Guest", city: "Bengaluru", address: "Indiranagar, Bengaluru",
+          diet: "veg", allergens: ["peanut"], budget: 500,
         });
-        if (cancelled) return;
+        if (cancelled || localStorage.getItem(TOKEN_STORAGE_KEY)) return;
         localStorage.setItem(TOKEN_STORAGE_KEY, created.token);
-        setToken(created.token);
-        await hydrateUserData(created.token);
-      } catch (e: any) {
-        if (!cancelled) {
-          setBootError(e.message || "Could not connect to Twiggy backend on port 8000.");
-        }
+        await restore(created.token);
+      } catch {
+        if (!cancelled) setBootError("Couldn’t start Twiggy. Check your connection.");
       }
-    })();
+    }
+    const reloadAccount = (e: StorageEvent) => {
+      if (e.key === TOKEN_STORAGE_KEY || e.key === null) window.location.reload();
+    };
+    const reconnect = () => setRetry(n => n + 1);
+    window.addEventListener("storage", reloadAccount);
+    window.addEventListener("online", reconnect);
+    void boot();
     return () => {
       cancelled = true;
+      refreshId.current++;
+      window.removeEventListener("storage", reloadAccount);
+      window.removeEventListener("online", reconnect);
     };
-  }, []);
+  }, [restore, retry]);
 
   // Auto-scroll chat feed
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // G3: Live SSE subscription for active order status updates
+  const activeOrder = orders.find(o => !terminal(o)) ?? orders[0];
+  const trackingId = activeOrder && !terminal(activeOrder) ? activeOrder.order_id : null;
+
   useEffect(() => {
-    if (!token || !activeOrder) return;
-    if (activeOrder.status === "DELIVERED" || activeOrder.status === "CANCELLED") return;
-
+    if (!token || !trackingId) return;
     const controller = new AbortController();
-    subscribeOrderStream(
-      token,
-      activeOrder.order_id,
-      (updated) => {
-        setActiveOrder(updated);
-        setOrders((prev) => [updated, ...prev.filter((o) => o.order_id !== updated.order_id)]);
-      },
-      controller.signal
-    ).catch(() => {});
+    let timer: ReturnType<typeof setTimeout>;
+    let finished = false;
+    async function follow(tok: string, id: string) {
+      try {
+        await subscribeOrderStream(tok, id, updated => {
+          if (controller.signal.aborted || updated.order_id !== id) return;
+          finished = terminal(updated);
+          setOrders(prev => prev.map(o => o.order_id === id && !terminal(o) ? updated : o));
+        }, controller.signal);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401 && !controller.signal.aborted) {
+          await restore(tok);
+          return;
+        }
+      }
+      if (!finished && !controller.signal.aborted) {
+        timer = setTimeout(() => follow(tok, id), 3000);
+      }
+    }
+    void follow(token, trackingId);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [token, trackingId, trackingEpoch, restore]);
 
-    return () => controller.abort();
-  }, [token, activeOrder?.order_id]);
-
-  const handleAuthSuccess = async (newToken: string, newUser: UserProfile) => {
+  const handleAuthSuccess = (newToken: string, newUser: UserProfile) => {
+    localStorage.removeItem("twiggy_signed_out");
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
-    if (newUser.id !== user?.id) {
-      // Boot the new account in a fresh document, isolated from old streams and state.
+    if (newToken !== token || newUser.id !== user?.id) {
       window.location.reload();
       return;
     }
-    setToken(newToken);
     setUser(newUser);
     setSessionId(null);
     setMessages([]);
-    setActiveOrder(null);
-    await hydrateUserData(newToken);
+    void restore(newToken);
   };
 
   const handleSend = async (overrideText?: string, checkoutAddress?: string) => {
@@ -191,6 +239,8 @@ export default function GeniePage() {
       { id: asstMsgId, role: "assistant", content: "", toolTrace: [] },
     ]);
 
+    let outcome = "";
+    let unknown = false;
     try {
       await streamChatMessage(token, text, sessionId, {
         onSession: (s) => setSessionId(s.session_id),
@@ -215,6 +265,18 @@ export default function GeniePage() {
           );
         },
         onToolResult: (tr) => {
+          if (tr.result?.error_code === "CHECKOUT_UNKNOWN") unknown = true;
+          if (tr.name === "cancel_order") {
+            if (tr.result?.ok && tr.result.status === "CANCELLED") {
+              const cancelled = tr.result as unknown as OrderSnapshot;
+              setOrders(prev => prev.map(o => o.order_id === cancelled.order_id ? cancelled : o));
+              outcome = "Order cancelled · " + cancelled.order_id;
+              setNotice({ text: outcome });
+            } else {
+              setNotice({ text: String(tr.result?.error || "Couldn’t confirm cancellation."), error: true });
+              void restore(token);
+            }
+          }
           setMessages((prev) =>
             prev.map((m) =>
               m.id === asstMsgId
@@ -230,7 +292,9 @@ export default function GeniePage() {
         },
         onCartUpdated: (freshCart) => setCart(freshCart),
         onOrderPlaced: (ord) => {
-          setActiveOrder(ord);
+          refreshId.current++;
+          outcome = "Order confirmed · " + ord.order_id;
+          setNotice({ text: outcome });
           setOrders((prev) => [ord, ...prev.filter((o) => o.order_id !== ord.order_id)]);
         },
         onDone: (meta) => {
@@ -239,6 +303,7 @@ export default function GeniePage() {
               m.id === asstMsgId
                 ? {
                     ...m,
+                    content: meta.reply || m.content,
                     approval: meta.approval,
                     repeat_approval_id: meta.repeat_approval_id,
                     meta: {
@@ -252,19 +317,16 @@ export default function GeniePage() {
           );
           if (ttsEnabled && meta.reply) speakReply(meta.reply);
         },
-        onError: (err) => {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === asstMsgId
-                ? { ...m, content: m.content || `Error: ${err}` }
-                : m
-            )
-          );
-        },
-      }, undefined, pending?.id ?? (/^order again$/i.test(text) ? messages.at(-1)?.repeat_approval_id ?? undefined : undefined), checkoutAddress);
+        onError: () => { unknown = true; },
+      }, AbortSignal.timeout(120000), pending?.id ?? (/^order again$/i.test(text) ? messages.at(-1)?.repeat_approval_id ?? undefined : undefined), checkoutAddress);
+      if (unknown) throw new Error("Incomplete turn");
     } catch {
+      const refreshed = await restore(token);
+      const status = refreshed ? "Cart and orders refreshed. Check them before retrying."
+        : "Couldn’t verify the latest cart and orders. Reconnect before retrying.";
       setMessages((prev) => prev.map((m) => m.id === asstMsgId
-        ? { ...m, content: "Connection lost. Check your cart and orders before retrying." }
+        ? { ...m, content: (outcome || "Reply interrupted.") + " " + status,
+            toolTrace: m.toolTrace.filter(t => t.status !== "running"), approval: null }
         : m));
     } finally {
       setSending(false);
@@ -325,20 +387,30 @@ export default function GeniePage() {
   };
 
   const handleCancelOrder = async (orderId: string) => {
-    if (!token) return;
+    if (!token || cancelling) return;
+    setCancelling(true);
     try {
       const updated = await cancelOrderApi(token, orderId);
-      setActiveOrder(updated);
+      if (updated.status !== "CANCELLED" || updated.order_id !== orderId) throw new Error();
+      refreshId.current++;
       setOrders((prev) => prev.map((o) => (o.order_id === orderId ? updated : o)));
-    } catch (e: any) {
-      alert(e.message || "Could not cancel order.");
+      setNotice({ text: "Order cancelled · " + orderId });
+    } catch (e) {
+      const latest = await restore(token);
+      if (latest?.some(o => o.order_id === orderId && o.status === "CANCELLED")) {
+        setNotice({ text: "Order cancelled · " + orderId });
+      } else {
+        setNotice({ text: e instanceof ApiError ? e.message : "Cancellation unconfirmed. Check your orders.", error: true });
+      }
+    } finally {
+      setCancelling(false);
     }
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#0F1115]">
+    <div className="flex h-dvh flex-col overflow-hidden bg-[#0F1115]">
       {/* HEADER BAR */}
-      <header className="flex items-center justify-between border-b border-[#262B36] bg-[#13161D] px-5 py-3">
+      <header className="flex items-center justify-between border-b border-[#262B36] bg-[#13161D] px-2 sm:px-5 py-3">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#FC8019] to-amber-500 text-black font-black shadow-lg shadow-[#FC8019]/20">
             TG
@@ -346,11 +418,11 @@ export default function GeniePage() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-bold tracking-tight text-white">Twiggy Genie</h1>
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+              <span className="hidden sm:inline rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                 MCP Live
               </span>
             </div>
-            <p className="text-[11px] text-slate-400">
+            <p className="hidden sm:block text-[11px] text-slate-400">
               Safe AI food ordering · Code-enforced guardrails
             </p>
           </div>
@@ -411,21 +483,31 @@ export default function GeniePage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#262B36] bg-[#0F1115] px-3 py-2 text-xs font-medium text-slate-200 hover:border-[#FC8019]/60"
           >
             <Settings2 className="h-3.5 w-3.5 text-[#FC8019]" />
-            Profile &amp; Token
+            <span className="hidden sm:inline">Profile &amp; Token</span>
+            <span className="sr-only sm:hidden">Profile</span>
           </button>
         </div>
       </header>
 
       {bootError && (
-        <div className="bg-rose-950/70 border-b border-rose-500/40 px-5 py-2 text-xs text-rose-200">
+        <div role="alert" className="bg-rose-950/70 border-b border-rose-500/40 px-5 py-2 text-xs text-rose-200">
           {bootError}
+          <button className="ml-3 font-bold underline" onClick={() => expired ? setProfileOpen(true) : setRetry(n => n + 1)}>
+            {expired ? "Sign in" : "Retry"}
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div role="status" className={`flex items-center justify-center gap-2 px-3 py-2 text-sm ${notice.error
+          ? "bg-rose-950 text-rose-200" : "bg-emerald-950 text-emerald-200"}`}>
+          {!notice.error && <CheckCircle2 className="h-4 w-4" />}{notice.text}
         </div>
       )}
 
       {/* MAIN TWO-COLUMN WORKSPACE */}
-      <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-[1fr_340px]">
+      <div className="grid flex-1 min-h-0 grid-rows-[minmax(0,1fr)] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px]">
         {/* LEFT: STREAMING GENIE CHAT */}
-        <main className="flex min-h-0 flex-col">
+        <main className={`min-h-0 flex-col ${panelOpen ? "hidden lg:flex" : "flex"}`}>
           {cart?.order_context && (cart.order_context.max_total != null || cart.order_context.recipient !== "self" || cart.conflicts?.length > 0) && (
             <div className="max-h-36 overflow-y-auto px-4 pt-2 lg:hidden">
               <OrderRequirements context={cart.order_context} />
@@ -510,7 +592,7 @@ export default function GeniePage() {
                           : "border border-[#262B36] bg-[#151922] text-slate-100"
                       }`}
                     >
-                      {msg.content || (
+                      {(msg.role === "assistant" ? plainReply(msg.content) : msg.content) || (
                         <span className="inline-flex items-center gap-2 text-xs text-slate-400">
                           <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FC8019]" />
                           Genie is checking Twiggy MCP tools...
@@ -593,7 +675,7 @@ export default function GeniePage() {
                     : pending?.second_step ? `Confirm ₹${pending.preview.total_amount}, No, or describe a change`
                     : pending ? "Reply Yes, No, or describe a change" : "Ask Genie: 'spicy veg under ₹300 in 30 mins' or 'make it two'..."
                 }
-                className="h-11 flex-1 rounded-xl border border-[#262B36] bg-[#0F1115] px-4 text-sm text-white placeholder:text-slate-500 focus:border-[#FC8019] focus:outline-none disabled:opacity-50"
+                className="min-w-0 h-11 flex-1 rounded-xl border border-[#262B36] bg-[#0F1115] px-4 text-sm text-white placeholder:text-slate-500 focus:border-[#FC8019] focus:outline-none disabled:opacity-50"
               />
 
               <button
@@ -609,25 +691,37 @@ export default function GeniePage() {
         </main>
 
         {/* RIGHT: LIVE CART + LIVE ORDER TRACKER */}
-        <div className="hidden lg:block min-h-0">
+        <div className={`min-h-0 ${panelOpen ? "block" : "hidden lg:block"}`}>
           <CartAndOrdersPanel
             cart={cart}
             activeOrder={activeOrder}
             orders={orders}
+            cancelling={cancelling}
             onChangeQty={handleCartQty}
             onCancelOrder={handleCancelOrder}
-            onQuickPrompt={(txt) => handleSend(txt)}
+            onQuickPrompt={(txt) => { setPanelOpen(false); handleSend(txt); }}
           />
         </div>
       </div>
 
-      <AuthProfileModal
+      {token && <button type="button" aria-expanded={panelOpen}
+        className="lg:hidden flex items-center justify-between bg-[#FC8019] text-black px-5 py-3 text-sm font-semibold"
+        onClick={() => setPanelOpen(open => !open)}>
+        <span>{panelOpen ? "Back to chat" : "View cart & orders"}</span>
+        <span>{cart && !cart.is_empty ? "₹" + cart.total_amount : trackingId ? "Track order" : ""}</span>
+      </button>}
+      {profileOpen && <AuthProfileModal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         token={token}
         user={user}
         onAuthSuccess={handleAuthSuccess}
-      />
+        onSignOut={() => {
+          localStorage.setItem("twiggy_signed_out", "1");
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+          window.location.reload();
+        }}
+      />}
     </div>
   );
 }
