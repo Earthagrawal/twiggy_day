@@ -16,6 +16,7 @@ from .auth import resolve_user_from_token
 from .db import get_session_factory
 from .models import User
 from .services import commerce
+from .services.meal_slots import MealPreference, MealSlot
 from .services.commerce import CommerceError
 
 
@@ -41,6 +42,8 @@ async def _load_authenticated_user(db) -> User:
 async def search_restaurants(
     query: str | None = None,
     match_mode: Literal["auto", "dish", "restaurant"] = "auto",
+    meal_slot: MealSlot | Literal["now"] | None = None,
+    meal_preference: MealPreference | None = None,
     veg_only: bool = False,
     cuisine: str | None = None,
     city: str | None = None,
@@ -57,6 +60,9 @@ async def search_restaurants(
 
     Use match_mode=dish for specific dishes, restaurant for named restaurants and auto for discovery.
     Use English dish keywords without quantity. Semantic hits are suggestions only.
+    meal_slot filters broad meal requests, but only ranks with a query or cuisine.
+    Use "now" for current IST suggestions. meal_preference ranks light or heavy dishes.
+    Keep meal and preference words out of query. Light does not mean mild.
     max_price limits unit price. max_total includes the current cart plus quantity copies.
     Defaults to the active order's city and filters by its diet and allergens.
     Other cities can be browsed, but only open restaurants in the delivery city can take orders.
@@ -71,6 +77,8 @@ async def search_restaurants(
                 user,
                 query=query,
                 match_mode=match_mode,
+                meal_slot=meal_slot,
+                meal_preference=meal_preference,
                 veg_only=veg_only,
                 cuisine=cuisine,
                 city=city,
