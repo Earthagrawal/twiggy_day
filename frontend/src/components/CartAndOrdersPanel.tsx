@@ -26,6 +26,7 @@ interface Props {
   cart: CartSnapshot | null;
   activeOrder: OrderSnapshot | null;
   orders: OrderSnapshot[];
+  cancelling: boolean;
   onChangeQty: (dishId: string, newQty: number) => void;
   onCancelOrder: (orderId: string) => void;
   onQuickPrompt: (text: string) => void;
@@ -35,6 +36,7 @@ export function CartAndOrdersPanel({
   cart,
   activeOrder,
   orders,
+  cancelling,
   onChangeQty,
   onCancelOrder,
   onQuickPrompt,
@@ -58,6 +60,9 @@ export function CartAndOrdersPanel({
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {cart?.order_context && <OrderRequirements context={cart.order_context} />}
+        {cart?.requires_delivery_address && !cart.conflicts.length && (
+          <p className="text-xs text-amber-200">Enter a delivery address in {cart.order_context.city} when you preview your order.</p>
+        )}
         {!!cart?.conflicts?.length && (
           <div role="alert" className="rounded-xl border border-rose-400/40 p-3 text-xs text-rose-200">
             <p className="font-semibold">Remove or replace before checkout</p>
@@ -214,6 +219,7 @@ export function CartAndOrdersPanel({
                 </span>
               </div>
 
+              <p className="text-[11px] text-slate-400">Simulated stages progress faster than the estimated delivery time.</p>
               {activeOrder.status !== "CANCELLED" && (
                 <div className="space-y-2">
                   {activeOrder.stages.map((st, idx) => {
@@ -249,10 +255,11 @@ export function CartAndOrdersPanel({
               {(activeOrder.status === "PLACED" || activeOrder.status === "ACCEPTED") && (
                 <button
                   type="button"
+                  disabled={cancelling}
                   onClick={() => onCancelOrder(activeOrder.order_id)}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/30 py-1.5 text-[11px] font-medium text-rose-300 hover:bg-rose-950/60"
                 >
-                  <XCircle className="h-3.5 w-3.5" /> Cancel Order
+                  <XCircle className="h-3.5 w-3.5" /> {cancelling ? "Cancelling…" : "Cancel Order"}
                 </button>
               )}
             </div>
