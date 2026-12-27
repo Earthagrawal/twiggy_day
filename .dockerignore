@@ -1,0 +1,17 @@
+.git
+.venv
+.env
+.env.*
+.agents
+.search
+frontend
+evals
+Docs
+__pycache__
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+.pytest_cache
