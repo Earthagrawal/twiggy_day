@@ -45,6 +45,57 @@ async def open_app_and_client():
             yield app, ac
 
 
+@pytest.mark.asyncio
+async def test_private_checkout_history_and_tracking(seeded_db):
+    from app.agent.mcp_client import TwiggyMCPClient
+    from app.db import get_session_factory
+    from app.models import AuthToken, ChatSession, ChatMessage, utcnow
+
+    async with open_app_and_client() as (app, client):
+        a, b = [(await client.post("/api/eval/token", json={})).json() for _ in range(2)]
+        owner, other = [{"Authorization": "Bearer " + p["token"]} for p in (a, b)]
+        async with get_session_factory()() as db:
+            chat = ChatSession(user_id=a["user_id"], title="Owner only")
+            db.add(chat)
+            await db.flush()
+            db.add(ChatMessage(session_id=chat.id, role="user", content="Private order details"))
+            await db.commit()
+        path = "/api/chat/sessions/" + chat.id
+        assert "Private order details" in (await client.get(path, headers=owner)).text
+        assert (await client.get(path, headers=other)).status_code == 404
+        assert (await client.get("/api/chat/sessions", headers=other)).json()["sessions"] == []
+        async with (TwiggyMCPClient(bearer_token=a["token"], app=app) as first,
+                    TwiggyMCPClient(bearer_token=b["token"], app=app) as second):
+            await first.call_tool("add_to_cart", {"dish_id": "D0001"})
+            left, right = await asyncio.gather(first.call_tool("view_cart"), second.call_tool("view_cart"))
+            assert left[0]["items"][0]["dish_id"] == "D0001" and right[0]["is_empty"]
+            preview, _ = await first.call_tool("preview_order")
+            args = {"confirmation_id": preview["confirmation_id"]}
+            assert args["confirmation_id"]
+            denied, _ = await second.call_tool("place_order", args)
+            assert denied["error_code"] == "INVALID_CONFIRMATION_ID"
+            assert (await client.post("/api/orders", headers=other, json=args)).status_code == 400
+            order, _ = await first.call_tool("place_order", args)
+            oid = order["order_id"]
+            path = "/api/orders/" + oid
+            assert (await client.get("/api/orders", headers=other)).json()["orders"] == []
+            for endpoint in (path, path + "/stream"):
+                denied = await client.get(endpoint, headers=other)
+                assert denied.status_code == 404 and "delivery_address" not in denied.text
+            assert (await client.post(path + "/cancel", headers=other, json={})).status_code == 404
+            for tool in ("track_order", "cancel_order"):
+                denied, _ = await second.call_tool(tool, {"order_id": oid})
+                assert denied["error_code"] == "ORDER_NOT_FOUND" and "items" not in denied
+            assert (await first.call_tool("track_order", {"order_id": oid}))[0]["status"] != "CANCELLED"
+            async with get_session_factory()() as db:
+                (await db.get(AuthToken, a["token"])).expires_at = utcnow()
+                await db.commit()
+            for endpoint in (path, path + "/stream", "/api/cart", "/api/chat/sessions"):
+                assert (await client.get(endpoint, headers=owner)).status_code == 401
+            assert (await client.post("/mcp", headers=owner, json={})).status_code == 401
+            assert (await client.get("/api/cart", headers=other)).is_success
+
+
 class _ScriptedGeminiClient:
     """Deterministic fake Gemini client playing back scripted stream rounds."""
 
@@ -750,6 +801,67 @@ async def test_friend_address_entry_and_confirmation(seeded_db):
 
 
 @pytest.mark.asyncio
+async def test_delhi_paneer_with_stale_profile_address(seeded_db):
+    from google.genai import types
+    from app.agent.genie import run_chat_turn
+
+    async with open_app_and_client() as (app, client):
+        account = (await client.post("/api/eval/token", json={
+            "city": "Delhi", "address": "Indiranagar, Bengaluru", "allergens": ["peanut"]
+        })).json()
+        client.headers["Authorization"] = "Bearer " + account["token"]
+        ctx = dict(user_id=account["user_id"], bearer_token=account["token"], fastapi_app=app)
+        model = _ScriptedGeminiClient([
+            [(types.Part.from_function_call(name=name, args=args), None)]
+            for name, args in [
+                ("search_restaurants", {"query": "paneer", "open_only": False}),
+                ("get_menu", {"restaurant_id": "R033", "safe_only": False}),
+                ("add_to_cart", {"dish_id": "D0806"}),
+                ("preview_order", {}),
+            ]
+        ])
+        turn = await run_chat_turn(**ctx, message="Order something with paneer", genai_client=model)
+        search, menu, cart, preview = turn["tool_trace"]
+        assert search["args"]["open_only"] and search["result"]["restaurants"]
+        assert all(r["is_open"] and r["city"] == "Delhi" for r in search["result"]["restaurants"])
+        assert menu["args"]["orderable_only"] and menu["result"]["dishes"]
+        assert all(d["is_safe_for_user"] and "peanut" not in d["allergens"] for d in menu["result"]["dishes"])
+        assert cart["result"]["requires_delivery_address"]
+        assert not preview["is_error"]
+        draft = turn["approval"]["preview"]
+        assert draft["requires_delivery_address"] and not draft["confirmation_id"]
+        assert draft["delivery_address"] == "" and draft["total_amount"] == 184
+        fresh = await run_chat_turn(**ctx, session_id=turn["session_id"], approval_id=turn["approval"]["id"],
+                                    checkout_address="12 Park Road, Delhi", message="Review this delivery address")
+        assert fresh["approval"]["preview"]["confirmation_id"]
+        assert fresh["approval"]["preview"]["delivery_address"] == "12 Park Road, Delhi"
+        assert not (await client.get("/api/cart")).json()["requires_delivery_address"]
+        assert (await client.get("/api/orders")).json()["orders"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,args,code", [
+    ("search_restaurants", {"city": "Delhi"}, "CITY_MISMATCH"),
+    ("get_menu", {"restaurant_id": "R033"}, "CITY_MISMATCH"),
+    ("get_menu", {"restaurant_id": "R013"}, "RESTAURANT_CLOSED"),
+])
+async def test_genie_rejects_ineligible_candidates(seeded_db, tool, args, code):
+    from google.genai import types
+    from app.agent.genie import run_chat_turn
+
+    async with open_app_and_client() as (app, client):
+        account = (await client.post("/api/eval/token", json={"city": "Bengaluru"})).json()
+        model = _ScriptedGeminiClient([[
+            (types.Part.from_function_call(name=tool, args=args), None),
+            (types.Part.from_function_call(name="add_to_cart", args={"dish_id": "D0001"}), None),
+        ]])
+        result = await run_chat_turn(user_id=account["user_id"], bearer_token=account["token"],
+                                     message="Order food", fastapi_app=app, genai_client=model)
+        assert len(result["tool_trace"]) == 1
+        assert result["tool_trace"][0]["result"]["error_code"] == code
+
+
+@pytest.mark.asyncio
 async def test_streamed_address_edit_rejects_cross_city_then_reissues_preview(seeded_db):
     import json
 
@@ -771,6 +883,7 @@ async def test_streamed_address_edit_rejects_cross_city_then_reissues_preview(se
         correction = await change(original, "45 Lake Road, Pune")
         assert correction["approval"]["preview"]["requires_delivery_address"]
         assert not correction["approval"]["preview"]["confirmation_id"]
+        assert correction["approval"]["preview"]["expires_at"] is None
         denied = await client.post("/api/orders", json={"confirmation_id": original["preview"]["confirmation_id"]})
         assert denied.json()["detail"]["error_code"] == "CONFIRMATION_INVALIDATED"
         fresh = await change(correction["approval"], "45 Lake Road, Bengaluru")
@@ -943,3 +1056,134 @@ async def test_budget_checked_before_replacing_restaurant(seeded_db):
         accepted = await client.post("/api/cart/items", json={"dish_id": "D0151", "replace_cart": True})
         assert accepted.json()["total_amount"] == 148
         assert accepted.json()["order_context"]["max_total"] == 300
+
+
+@pytest.mark.asyncio
+async def test_semantic_suggestion_cannot_be_added_in_same_turn(seeded_db, monkeypatch):
+    from app.services import search
+    from app.agent.genie import run_chat_turn
+    from google.genai import types
+
+    async def semantic_only(query):
+        return query, {"D0001": 0.70}
+
+    monkeypatch.setattr(search, "prepare", semantic_only)
+    async with open_app_and_client() as (app, client):
+        account = (await client.post("/api/eval/token", json={"city": "Bengaluru", "diet": "veg",
+                                                               "allergens": []})).json()
+        fake = _ScriptedGeminiClient([
+            [(types.Part.from_function_call(name="search_restaurants", args={"query": "crepe"}), None)],
+            [(types.Part.from_function_call(name="add_to_cart", args={"dish_id": "D0001"}), None)],
+            [(types.Part.from_text(text="Would you like dosa instead?"), None)],
+        ])
+        result = await run_chat_turn(user_id=account["user_id"], bearer_token=account["token"],
+                                     message="Add a crepe", fastapi_app=app, genai_client=fake)
+        assert result["tool_trace"][1]["result"]["error_code"] == "CHOICE_REQUIRED"
+        client.headers["Authorization"] = "Bearer " + account["token"]
+        assert (await client.get("/api/cart")).json()["is_empty"]
+
+
+@pytest.mark.asyncio
+async def test_unavailable_ends_turn_before_substitution(seeded_db):
+    from app.agent.genie import run_chat_turn
+    from google.genai import types
+
+    async with open_app_and_client() as (app, client):
+        account = (await client.post("/api/eval/token", json={"city": "Bengaluru", "diet": "veg"})).json()
+        fake = _ScriptedGeminiClient([[
+            (types.Part.from_function_call(name="search_restaurants",
+                 args={"query": "Kashmiri Waffle", "match_mode": "dish"}), None),
+            (types.Part.from_function_call(name="add_to_cart", args={"dish_id": "D0001"}), None),
+        ]])
+        result = await run_chat_turn(user_id=account["user_id"], bearer_token=account["token"],
+                                     message="Add Kashmiri Waffle", fastapi_app=app, genai_client=fake)
+        assert fake.calls == 1 and len(result["tool_trace"]) == 1
+        miss = result["tool_trace"][0]["result"]
+        assert miss["reason"] == "NO_MATCH" and result["reply"] == miss["message"]
+        client.headers["Authorization"] = "Bearer " + account["token"]
+        assert (await client.get("/api/cart")).json()["is_empty"]
+
+
+@pytest.mark.asyncio
+async def test_every_mcp_contract_and_approved_notes(seeded_db):
+    import json
+    from jsonschema import Draft202012Validator
+    from app.agent.mcp_client import TwiggyMCPClient, _parse_tool_result
+    from app.responses import TOOL_RESULTS
+
+    async with open_app_and_client() as (app, http):
+        token = (await http.post("/api/eval/token", json={})).json()["token"]
+        http.headers["Authorization"] = "Bearer " + token
+        async with TwiggyMCPClient(bearer_token=token, app=app) as client:
+            tools = {tool["name"]: tool for tool in await client.list_tools()}
+            assert tools.keys() == TOOL_RESULTS.keys()
+            for tool in tools.values():
+                for key in ("inputSchema", "outputSchema"):
+                    schema = tool[key]
+                    assert schema["type"] == "object"
+                    Draft202012Validator.check_schema(schema)
+
+            async def call(name, **args):
+                Draft202012Validator(tools[name]["inputSchema"]).validate(args)
+                result = await client._rpc("tools/call", {"name": name, "arguments": args})
+                payload = result["structuredContent"]
+                assert payload == json.loads(result["content"][0]["text"])
+                Draft202012Validator(tools[name]["outputSchema"]).validate(payload)
+                assert _parse_tool_result(name, result) == payload
+                assert _parse_tool_result(name, {"content": result["content"]}) == payload
+                assert _parse_tool_result(name, {"structuredContent": payload}) == payload
+                with pytest.raises(ValueError):
+                    _parse_tool_result(name, {**result, "isError": True})
+                with pytest.raises(ValueError):
+                    _parse_tool_result(name, {**result, "structuredContent": {**payload, "ok": not payload["ok"]}})
+                if name == "place_order" and payload["ok"]:
+                    for change in ({"total_amount": 1}, {"items": []}, {"order_id": ""}):
+                        with pytest.raises(ValueError):
+                            _parse_tool_result(name, {"structuredContent": {**payload, **change}})
+                return payload
+
+            assert (await call("search_restaurants", query="R001"))["restaurants"]
+            assert (await call("get_menu", restaurant_id="R001"))["dishes"]
+            assert (await call("view_cart"))["is_empty"]
+            assert (await call("preview_order"))["error_code"] == "CART_EMPTY"
+            await call("add_to_cart", dish_id="D0001", quantity=7)
+            note = "Please leave at reception. No bell."
+            preview = await call("preview_order", notes=note)
+            cid = preview["confirmation_id"]
+            changed = await call("place_order", confirmation_id=cid, notes="")
+            assert changed["error_code"] == "NOTES_CHANGED"
+            warning = await call("place_order", confirmation_id=cid)
+            assert warning["error_code"] == "HIGH_VALUE_CONFIRMATION_REQUIRED"
+            final = dict(confirmation_id=warning["details"]["confirmation_id"], confirm_high_value=True)
+            denied = await http.post("/api/orders", json={**final, "notes": "Ring bell"})
+            assert denied.json()["detail"]["error_code"] == "NOTES_CHANGED"
+            assert (await http.get("/api/orders")).json()["orders"] == []
+            order = await call("place_order", **final)
+            assert order["notes"] == note
+            assert order["total_amount"] == sum(i["line_total"] for i in order["items"]) == 2401
+            retry = (await http.post("/api/orders", json=final)).json()
+            assert retry["already_placed"] and retry["notes"] == note
+            assert (await call("track_order", order_id=order["order_id"]))["notes"] == note
+            assert (await call("cancel_order", order_id=order["order_id"]))["status"] == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_bad_mcp_results_never_succeed(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+    from app.agent.mcp_client import TwiggyMCPClient
+
+    client = TwiggyMCPClient(bearer_token="test", base_url="http://testserver")
+    fake = {"ok": True, "order_id": "ORD-fake"}
+    text = [{"type": "text", "text": json.dumps(fake)}]
+    for result in ({}, {"content": []}, {"content": [{"type": "text", "text": "ok"}]},
+                   {"content": [{"type": "text", "text": "[]"}]},
+                   {"structuredContent": fake}, {"isError": True, "content": text},
+                   {"structuredContent": {"ok": False}, "content": text},
+                   {"structuredContent": {"ok": False, "error_code": "HIGH_VALUE_CONFIRMATION_REQUIRED",
+                                          "error": "Confirm again", "details": {}}}):
+        monkeypatch.setattr(client, "_rpc", AsyncMock(return_value=result))
+        for name in ("add_to_cart", "preview_order", "place_order"):
+            data, _ = await client.call_tool(name)
+            assert data["ok"] is False and data["error_code"] == "INVALID_MCP_RESPONSE"
+            assert "order_id" not in data and "confirmation_id" not in data
