@@ -13,6 +13,8 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
+from ..responses import TOOL_RESULTS
+
 
 class TwiggyMCPClient:
     def __init__(
@@ -80,9 +82,14 @@ class TwiggyMCPClient:
         resp = await self._client.post("/mcp", json=payload)
         resp.raise_for_status()
         data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Invalid MCP RPC response")
         if "error" in data:
             raise RuntimeError(f"MCP RPC error ({method}): {data['error']}")
-        return data.get("result", {})
+        if (data.get("jsonrpc") != "2.0" or type(data.get("id")) is not int or data["id"] != payload["id"]
+                or not isinstance(data.get("result"), dict)):
+            raise ValueError("Invalid MCP RPC response")
+        return data["result"]
 
     async def list_tools(self) -> list[dict[str, Any]]:
         result = await self._rpc("tools/list", {})
@@ -96,20 +103,35 @@ class TwiggyMCPClient:
         )
         elapsed_ms = int((time.perf_counter() - started) * 1000)
 
-        content_blocks = result.get("content", [])
-        raw_text = ""
-        for block in content_blocks:
-            if isinstance(block, dict) and block.get("type") == "text":
-                raw_text += block.get("text", "")
-
         try:
-            parsed = json.loads(raw_text) if raw_text else {"ok": True, "raw": result}
-            if not isinstance(parsed, dict):
-                parsed = {"ok": True, "data": parsed}
-        except json.JSONDecodeError:
-            parsed = {"ok": not result.get("isError", False), "text": raw_text}
-
-        if result.get("isError"):
-            parsed.setdefault("ok", False)
-
+            parsed = _parse_tool_result(name, result)
+        except (KeyError, ValueError, TypeError):
+            parsed = {
+                "ok": False, "error_code": "INVALID_MCP_RESPONSE",
+                "error": "Cannot verify the tool result. Check the cart or orders before retrying.",
+                "details": {},
+            }
         return parsed, elapsed_ms
+
+
+def _parse_tool_result(name: str, result: dict) -> dict:
+    if not isinstance(result, dict) or result.get("isError", False) is not False:
+        raise ValueError("MCP tool error")
+    # Older servers send only JSON text. If both representations are supplied
+    # they must agree, including the success flag.
+    blocks = result.get("content", [])
+    if not isinstance(blocks, list):
+        raise ValueError("Invalid MCP content")
+    payload = result.get("structuredContent")
+    if blocks:
+        if len(blocks) != 1 or not isinstance(blocks[0], dict) or blocks[0].get("type") != "text":
+            raise ValueError("Expected one JSON text block")
+        text = json.loads(blocks[0]["text"])
+        if "structuredContent" in result and (
+            not isinstance(payload, dict) or type(payload.get("ok")) is not bool or text != payload
+        ):
+            raise ValueError("Conflicting MCP representations")
+        payload = text
+    if not isinstance(payload, dict) or type(payload.get("ok")) is not bool:
+        raise ValueError("Missing MCP result")
+    return TOOL_RESULTS[name].model_validate(payload).model_dump()
