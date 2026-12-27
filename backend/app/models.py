@@ -154,6 +154,7 @@ class OrderConfirmation(Base):
     )
     restaurant_id: Mapped[str] = mapped_column(String(16), nullable=False)
     cart_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     subtotal: Mapped[int] = mapped_column(Integer, nullable=False)
     delivery_fee: Mapped[int] = mapped_column(Integer, nullable=False)
     taxes: Mapped[int] = mapped_column(Integer, nullable=False)
