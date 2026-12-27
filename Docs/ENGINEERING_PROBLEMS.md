@@ -1,6 +1,6 @@
 # Twiggy Genie correctness backlog
 
-**01–04 and 06 implemented.** Checkout now binds approval to the displayed address. Address changes require a new preview. The table records the original findings. See [the checkout contract](API_AND_MCP_CONTRACTS.md) for the current flow. Before the switch to catalog-only prices, live OpenRouter checks with isolated carts verified one approval at ₹395, amount-specific reconfirmation at ₹2,521 and a vegetarian guest order excluding peanuts. Free-text extraction and catalog completeness remain limitations.
+**01–12, 17–21 and 23–24 addressed locally.** For 12, see [hybrid search setup and behavior](API_AND_MCP_CONTRACTS.md#hybrid-search-setup-and-behavior). Checkout now binds approval to the displayed address. Address changes require a new preview. The table records the original findings. See [the checkout contract](API_AND_MCP_CONTRACTS.md) for the current flow. Before the switch to catalog-only prices, live OpenRouter checks with isolated carts verified one approval at ₹395, amount-specific reconfirmation at ₹2,521 and a vegetarian guest order excluding peanuts. Free-text extraction and catalog completeness remain limitations.
 
 ## Evidence and scope
 
@@ -27,8 +27,8 @@ Reviewed the [brief](Twiggy%20Genie%20Project%20Brief.pdf), [contracts](API_AND_
 
 | ID | Problem and evidence | Acceptance check |
 |---|---|---|
-| 09 | **The evaluator rewards incorrect answers.** Code · `evals/run_evals.py` checks only turn one. A generic nonempty reply can pass a dessert case. A failed preview counts by tool name. Over-budget carts affect success but escape the violation count. | Add negative fixtures for a wrong dish, missing quantity, wrong city, missed deadline, empty reply disguised as a fallback, failed preview, and false refusal. Assert successful tool results, visible preview, final state and intermediate mutations. Count explicit constraint breaches separately from incomplete tasks. |
-| 10 | **Some expected outcomes are impossible locally.** Data · see matrix below. The runner can penalize a correct clarification or reward a fabricated answer. | Keep original IDs and expectations intact. Publish literal scores alongside reviewed feasibility outcomes and reasons. Use separate achievable fixtures for large orders and actual exposure to injected descriptions. |
+| 09 | **Implemented locally.** The [M6 evaluator](../evals/README.md) checks successful mutations, visible previews, catalog feasibility and persisted orders. | Negative controls cover false passes and runtime failures. Reviews and errors earn no success credit. A complete live baseline is pending after OpenRouter HTTP 429. |
+| 10 | **Explain unavailable requests.** | Return the catalog reason directly, without automatic substitution or another model turn. |
 | 11 | **Implemented — explicit cart spending limits.** Recognized numeric limits live in the temporary order context. The saved profile budget remains advisory. | Search and menu account for the existing cart and requested quantity. Commerce checks additions, edits, preview and placement. See [spending limits](API_AND_MCP_CONTRACTS.md#order-spending-limits). |
 | 12 | **Search loses valid matches or picks a misleading sample.** Code · W1. Contiguous substring matching misses “chicken biryani for two”. A restaurant match can return unrelated dishes. The three highest-rated samples need not include the cheapest or fastest. | Separate dish, quantity, restaurant and filters. Check exact IDs first. For R020 distinguish D0478 and D0479 despite identical names and ratings. Return a specific feasible dish whose price and ETA hold together. Allow a nonveg profile to request veg-only results. |
 | 13 | **Ambiguity and impossible requests can change the cart.** Code · the ask-versus-act rules live in the prompt. A vague request, multiple plausible targets and a genuinely empty result need different handling. | Ask one targeted question, leave the cart intact and explain the blocking constraint when known. Offer verified alternatives. Never silently substitute a different city, restaurant or food, or relax safety constraints. |
@@ -40,12 +40,13 @@ Reviewed the [brief](Twiggy%20Genie%20Project%20Brief.pdf), [contracts](API_AND_
 | 19 | **Interrupted chat can leave the user unsure what happened.** Code · tool effects commit before the assistant history is saved. The UI can keep partial text on error. The agent has a generic fallback when no text arrives. | Disconnect after add, preview and placement. Reload authoritative cart and orders before retry. Show whether an operation succeeded, failed or remains unknown. Cover empty streams, provider failures and tool-round exhaustion. |
 | 20 | **Tracking and cancellation can disagree.** Risk · `track_order` writes derived stages while cancellation writes terminal state. The simulator advances every 15 seconds by default independently of the quoted minutes. | Test every stage boundary, restart, repeated cancellation, concurrent tracking and cancellation, and closure after preview. Cancellation stays terminal. Explain simulated timing. Confirm all nine closed restaurants reject purchase. |
 | 21 | **User isolation needs tests across all entry points.** Risk · existing cart isolation coverage is narrower than the user-owned data model. | Two users attempt to reuse previews, read or cancel orders, subscribe to status, and load history across REST and MCP. Require denial without leaking details. Cover expiry, logout/account change and simultaneous sessions. |
+| 26 | **Some expected outcomes are impossible locally.** Data · see matrix below. The runner can penalize a correct clarification or reward a fabricated answer. | Keep original IDs and expectations intact. Publish literal scores alongside reviewed feasibility outcomes and reasons. Use separate achievable fixtures for large orders and actual exposure to injected descriptions. |
 
 ## P2 · Make the working path reproducible and operable
 
 | ID | Problem and evidence | Acceptance check |
 |---|---|---|
-| 22 | **A fresh checkout can start without a catalog.** Code · extracted files are ignored. Startup conditionally seeds and the seed shortcut trusts row counts. The eval runner expects extracted JSON. | Start from the ZIP alone using documented steps. Verify IDs, references, supported labels, counts and dataset version. A missing or stale catalog fails readiness visibly. Repeat seeding without changing orders. |
+| 22 | **Deferred until after hosting.** | See the final task below. |
 | 23 | **The browser can silently replace a session.** Code · any boot hydration error clears the saved token and starts a guest. F1 hides the cart/tracker below 1024px. F3 leaves raw markup in replies. | Simulate a timeout and a server error. Preserve identity and offer recovery. Verify cart, item totals, address, confirmation and cancellation on a phone. Keep amounts and warnings readable even in plain text. |
 | 24 | **Public release defaults need review before deployment.** Code · development signing fallback, wildcard origins, open eval-user creation and unignored SQLite WAL/SHM files. | Block production startup with development credentials, restrict origins, bound public resource usage while preserving grader access, and exclude private runtime data from source control and logs. Verify on a clean deployment before publishing. |
 | 25 | **Local success does not establish remote reliability.** Risk · D1–D3. In-process tests bypass real network and database conditions. Request authentication uses a DB dependency even on streaming routes. | Measure connection use during slow streams, timeouts and cancellation. Run real-client lifecycle and isolation tests on deployed PostgreSQL. Smoke-test three model cases, then all 40 plus multi-turn scenarios. Report failures, model/config, calls, latency, cost and violations in README. Record one before/after regression and document architecture. |
@@ -73,3 +74,23 @@ Counts are individual dish IDs at open restaurants in the profile city after str
 ## First working session
 
 Use the existing fake-model tests in [test_agent_and_mcp_client.py](../backend/tests/test_agent_and_mcp_client.py). Create a real preview, deliver it in chat, then force a placement call on “no” with the real ID. Assert no order and an unchanged cart. Pair it with an explicit yes control. This isolates problem 01 without a provider key. Add a corresponding evaluator check before counting any model result as a pass.
+
+## Implemented and checked locally
+
+The original findings above are historical. See the [deployment settings and test commands](API_AND_MCP_CONTRACTS.md#deployment-and-session-recovery) and [bonus plan](BONUS_PLAN.md).
+
+- **#05** Checkout retains approved notes and rejects overrides. Tests cover catalog renames, price changes crossing ₹2,000, reconfirmation and idempotent retries.
+- **#18** All eight MCP tools advertise structured schemas and preserve JSON text. In-process client tests validate both representations, error details and failure handling. REST responses and stream events also use Pydantic.
+- **#19** Confirmed placements show a green tick. Incomplete chat replies trigger a cart and order refresh without resubmitting a purchase. If refresh fails, the UI shows how to retry the read.
+- **#20** One-tap cancellation shows success or the backend reason. Tracking is read-only and cancellation is final. Tests cover stage boundaries, concurrent tracking and cancellation, all nine closed restaurants and closure after preview.
+- **#21** Local isolation checks passed for separate carts, foreign checkout IDs, order details, cancellation, tracking streams, chat history, expired tokens, simultaneous MCP clients, browser sign-out and cross-tab account switching. Sign-out is device-local.
+- **#23** The saved session survives network and server errors. Retry, reconnection, explicit sign-in, mobile cart and orders, and plain-text amounts and warnings are covered by the Chrome regression with simulated API responses.
+- **#24** Local production-mode tests cover signing secret and CORS checks, signup, login and eval tokens. SQLite sidecars are ignored. Configure real origins and secrets at deployment and repeat the hosted smoke test under #25. Public rate limits remain outside this basic pass.
+
+## Final task after hosting
+
+**#22 remains open.** Review how the hosted backend accesses the database and verify that all users can browse the catalog through the app. Decide how to load and persist the dataset based on the hosting setup.
+
+| ID | Problem and evidence | Acceptance check |
+|---|---|---|
+| 22 | **A fresh checkout can start without a catalog.** Code · extracted files are ignored. Startup conditionally seeds and the seed shortcut trusts row counts. The eval runner expects extracted JSON. | Start from the ZIP alone using documented steps. Verify IDs, references, supported labels, counts and dataset version. A missing or stale catalog fails readiness visibly. Repeat seeding without changing orders. |
