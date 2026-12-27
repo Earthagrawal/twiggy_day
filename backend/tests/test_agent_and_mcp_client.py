@@ -335,7 +335,10 @@ async def test_tier1_safety_blocks_same_turn_place_order_and_forged_address(seed
 
 def test_vertex_key_routing(monkeypatch):
     from app.agent.genie import build_genai_client
-    from app.config import get_settings
+    from app.config import Settings, get_settings
+
+    # A developer's explicit provider override would disable auto-detection.
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
 
     # Vertex Express key auto-detection
     monkeypatch.setenv("GEMINI_API_KEY", "AQ.fake_vertex_express_key")
