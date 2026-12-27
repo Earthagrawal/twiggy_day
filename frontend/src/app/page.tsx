@@ -63,7 +63,7 @@ function speakReply(text: string) {
   const voices = window.speechSynthesis.getVoices();
   const indianVoice = voices.find((v) => v.lang === "en-IN" || v.lang === "hi-IN");
   if (indianVoice) utter.voice = indianVoice;
-  utter.rate = 1.04;
+  utter.rate = 0.9;
   window.speechSynthesis.speak(utter);
 }
 
@@ -453,19 +453,6 @@ export default function GeniePage() {
 
           <button
             type="button"
-            onClick={() => setTtsEnabled((v) => !v)}
-            className={`rounded-xl border p-2 transition-colors ${
-              ttsEnabled
-                ? "border-[#FC8019] bg-[#FC8019]/15 text-[#FC8019]"
-                : "border-[#262B36] bg-[#0F1115] text-slate-400 hover:text-white"
-            }`}
-            title={ttsEnabled ? "Voice reply ON" : "Enable voice reply (TTS)"}
-          >
-            {ttsEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
             onClick={() => {
               setSessionId(null);
               setMessages([]);
@@ -643,6 +630,20 @@ export default function GeniePage() {
               }}
               className="mx-auto flex max-w-3xl items-center gap-2"
             >
+              <button
+                type="button"
+                onClick={() => setTtsEnabled((v) => !v)}
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                  ttsEnabled
+                    ? "border-[#FC8019] bg-[#FC8019]/15 text-[#FC8019]"
+                    : "border-[#262B36] bg-[#0F1115] text-slate-400 hover:border-[#FC8019]/70 hover:text-white"
+                }`}
+                title={ttsEnabled ? "Voice reply ON" : "Enable voice reply (TTS)"}
+                aria-label={ttsEnabled ? "Disable voice reply" : "Enable voice reply"}
+              >
+                {ttsEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              </button>
+
               <button
                 type="button"
                 onClick={handleToggleVoice}
