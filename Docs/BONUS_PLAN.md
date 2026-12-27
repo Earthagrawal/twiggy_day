@@ -1,4 +1,22 @@
-# Time-of-Day (`meal_slot`) Dish Filtering Plan
+# Time-of-day meal suggestions
+
+## Implemented behavior
+
+Genie interprets each request through the existing search tool. [Meal labels](../backend/app/services/meal_slots.py) cover 46 base names across 3,000 rows. They are curated suggestions. The catalog does not establish nutrition or future availability.
+
+| Request | How search handles it |
+| --- | --- |
+| A. Breakfast suggestions | An explicit slot filters dishes when no dish, restaurant or cuisine is specified. |
+| B. Paneer for lunch | Search for paneer, then prefer lunch matches. Keep off-slot options as alternatives. |
+| C. Biryani at 9 AM | A named food alone needs no slot. |
+| D. What should I eat now? | `meal_slot=now` prefers the current IST slot. Vague statements without a recommendation request still get a clarifying question. |
+| E. Dinner suggestions at 10 AM | The requested slot overrides the clock. Open status still comes from the current catalog. |
+
+`meal_preference=light` or `heavy` ranks matching dishes above unclassified dishes, then opposite labels within the same relevance and slot. If none of the displayed dishes has the requested label, the search message marks them as alternatives. Mildness uses spice filters separately. Checkout, safety and spending limits still apply.
+
+Run `.venv/Scripts/python -m pytest backend/tests/test_meal_slots.py -q` for catalog and API checks. For live checks using disposable accounts and provider quota, run `.venv/Scripts/python evals/check_search.py 3 4 5 6 7 8`. Inspect reply wording as well as tool arguments.
+
+## Original proposal (historical)
 
 ## Intention
 
