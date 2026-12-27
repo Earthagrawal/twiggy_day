@@ -7,6 +7,7 @@ from pydantic import (
 )
 
 from .services.order_context import Diet, Recipient
+from .services.meal_slots import MealSlot, MealPreference
 
 Text = Annotated[str, Field(min_length=1)]
 VegType = Literal["veg", "nonveg", "egg"]
@@ -61,6 +62,8 @@ class DishLabels(Contract):
 
 
 class Dish(DishLabels):
+    meal_slots: list[MealSlot] = Field(default_factory=list)
+    meal_preference: MealPreference | None = None
     id: Text
     name: Text
     match_type: Literal["browse", "exact", "phrase", "restaurant", "semantic"]
