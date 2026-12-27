@@ -27,6 +27,7 @@ from ..db import get_db, get_session_factory
 from ..guardrails import normalize_allergens, normalize_diet
 from ..models import User
 from ..services import commerce
+from ..services.meal_slots import MealPreference
 from ..services.commerce import CommerceError
 
 
@@ -216,6 +217,8 @@ async def update_profile(
 async def api_search_restaurants(
     query: str | None = None,
     match_mode: Literal["auto", "dish", "restaurant"] = "auto",
+    meal_slot: str | None = None,
+    meal_preference: MealPreference | None = None,
     veg_only: bool = False,
     cuisine: str | None = None,
     city: str | None = None,
@@ -238,6 +241,8 @@ async def api_search_restaurants(
             user,
             query=query,
             match_mode=match_mode,
+            meal_slot=meal_slot,
+            meal_preference=meal_preference,
             veg_only=veg_only,
             cuisine=cuisine,
             city=city,
