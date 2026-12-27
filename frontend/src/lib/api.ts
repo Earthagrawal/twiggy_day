@@ -36,6 +36,7 @@ export interface OrderContext {
 }
 
 export interface CartSnapshot {
+  requires_delivery_address?: boolean;
   order_context: OrderContext;
   conflicts: { dish_id: string; name: string; reasons: string[] }[];
   ok: boolean;
@@ -75,6 +76,7 @@ export interface OrderSnapshot {
   subtotal: number;
   total_amount: number;
   delivery_address: string;
+  notes: string;
   eta_minutes: number;
   remaining_eta_minutes: number;
   placed_at: string;
@@ -151,6 +153,12 @@ export function getApiBaseUrl(): string {
   return "http://localhost:8000";
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function apiFetch<T>(
   path: string,
   opts: RequestInit & { token?: string } = {}
@@ -165,17 +173,20 @@ async function apiFetch<T>(
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(`${getApiBaseUrl()}${path}`, { ...opts, headers });
-  const data = await res.json().catch(() => ({}));
+  const res = await fetch(`${getApiBaseUrl()}${path}`, {
+    signal: AbortSignal.timeout(path.includes("/voice/") ? 60000 : 15000),
+    ...opts, headers,
+  });
   if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
     const detail = data?.detail;
     const msg =
       typeof detail === "string"
         ? detail
         : detail?.error || data?.error || `HTTP ${res.status}`;
-    throw new Error(msg);
+    throw new ApiError(msg, res.status);
   }
-  return data as T;
+  return res.json();
 }
 
 export async function createEvalSession(profile: {
@@ -334,7 +345,7 @@ export async function streamChatMessage(
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) throw new Error("Chat ended before completion.");
     buffer += decoder.decode(value, { stream: true });
 
     const rawEvents = buffer.split("\n\n");
@@ -364,8 +375,13 @@ export async function streamChatMessage(
       else if (eventName === "tool_result") callbacks.onToolResult?.(parsed);
       else if (eventName === "cart_updated") callbacks.onCartUpdated?.(parsed);
       else if (eventName === "order_placed") callbacks.onOrderPlaced?.(parsed);
-      else if (eventName === "done") callbacks.onDone?.(parsed);
-      else if (eventName === "error") callbacks.onError?.(parsed.error || "Unknown stream error");
+      else if (eventName === "done") {
+        callbacks.onDone?.(parsed);
+        return;
+      } else if (eventName === "error") {
+        callbacks.onError?.(parsed.error || "Unknown stream error");
+        return;
+      }
     }
   }
 }
@@ -380,7 +396,7 @@ export async function subscribeOrderStream(
     headers: { Authorization: `Bearer ${token}` },
     signal,
   });
-  if (!res.ok || !res.body) return;
+  if (!res.ok || !res.body) throw new ApiError("Tracking unavailable", res.status);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
