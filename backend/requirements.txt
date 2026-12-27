@@ -13,3 +13,7 @@ python-multipart>=0.0.17
 python-dotenv>=1.0.1
 pytest>=8.3.0
 pytest-asyncio>=0.24.0
+
+numpy==2.2.6
+onnxruntime==1.20.1
+tokenizers==0.21.4
