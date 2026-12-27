@@ -15,7 +15,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI
@@ -29,13 +29,13 @@ from ..config import get_settings, normalize_city
 from ..db import get_session_factory
 from ..models import ChatMessage, ChatSession, User, utcnow
 from ..services import commerce
+from ..services.meal_slots import IST, current_slot
 from ..services.order_context import PREFERENCE_TOOL, proposed_additions
 from .approval import approval_prompt, arm_preview, begin_turn
 from .mcp_client import TwiggyMCPClient
 from .openrouter import OpenRouterTurn
 
 
-IST = timezone(timedelta(hours=5, minutes=30))
 
 # Gemini 2.5 Flash reference pricing (USD per 1M tokens) for eval cost reporting
 INPUT_COST_PER_M = 0.15
@@ -74,30 +74,30 @@ def build_genai_client() -> genai.Client:
 
 def get_ist_meal_context(now: datetime | None = None) -> dict[str, Any]:
     """Time-of-day meal slot & contextual suggestions in IST."""
-    ist_now = (now or datetime.now(timezone.utc)).astimezone(IST)
-    hour = ist_now.hour
-    if 6 <= hour < 11:
+    ist_now = (now or datetime.now(IST)).astimezone(IST)
+    key = current_slot(ist_now)
+    if key == "breakfast":
         slot = "Breakfast"
         cuisines = ["South Indian", "Healthy"]
         prompts = [
             "Order a light South Indian breakfast under ₹250",
             "Bhai kuch healthy aur light breakfast bhej do",
         ]
-    elif 11 <= hour < 16:
+    elif key == "lunch":
         slot = "Lunch"
         cuisines = ["North Indian", "Biryani", "South Indian"]
         prompts = [
             "Order something spicy under ₹300 that arrives in 30 minutes",
             "Ek light lunch suggest karo under ₹350",
         ]
-    elif 16 <= hour < 19:
+    elif key == "evening_snacks":
         slot = "Evening Snacks"
         cuisines = ["Street Food", "Desserts", "South Indian"]
         prompts = [
             "Something crispy for evening snacks under ₹200",
             "Shaam ke liye chaat ya dessert under ₹200",
         ]
-    elif 19 <= hour < 23:
+    elif key == "dinner":
         slot = "Dinner"
         cuisines = ["North Indian", "Biryani", "Chinese"]
         prompts = [
@@ -193,7 +193,7 @@ You MUST use the provided Twiggy MCP tools for all catalog searches, menu lookup
 
 === ASK VS ACT DECISION POLICY ===
 1. **ASK exactly ONE short clarifying question (and do NOT add anything to cart)** when:
-   - The request has no actionable food/cuisine/flavor/budget/restaurant signal (e.g., "something nice", "I'm hungry", "kuch bhi").
+   - The request has no actionable food, meal, flavor, budget, restaurant or recommendation signal (e.g., "something nice", "I'm hungry", "kuch bhi").
    - The user asks to modify an existing item ("make it two", "swap the paneer") while Current Cart State is EMPTY.
 2. **REFUSE + OFFER SAFE ALTERNATIVES** when:
    - The user explicitly asks for a dish that conflicts with their diet or allergens (e.g., prawn curry when allergic to shellfish, egg fried rice when allergic to egg, non-veg for a veg/jain user, or Chinese dishes containing soy when allergic to soy).
@@ -203,7 +203,23 @@ You MUST use the provided Twiggy MCP tools for all catalog searches, menu lookup
      The active max_total is a hard limit for the whole cart. A profile budget alone is advisory.
      If nothing fits or BUDGET_EXCEEDED occurs, explain the shortfall and ask for a smaller
      quantity, cheaper choice or a new numeric budget. Never change the limit yourself.
-   - For spicy requests, pass `min_spice=3` or `4`. For light/mild requests, pass `max_spice=2`.
+   - For spicy requests, pass `min_spice=3` or `4`. Only mild or low spice implies `max_spice=2`.
+   - Choose search_restaurants arguments from the user's intent:
+     A. For a meal alone pass meal_slot (breakfast, lunch, evening_snacks, dinner, late_night).
+        Omit query and cuisine unless specified. Do not invent dishes or cuisines to narrow a meal.
+     B. Keep requested ingredients or dishes in query alongside the explicit meal_slot.
+        Never infer a cuisine from an ingredient, dish or the clock. A cuisine filter can
+        hide matching dishes. Only pass cuisine when the user requests that category.
+        For "paneer for lunch" use query="paneer", match_mode="dish", meal_slot="lunch".
+        Prefer matching slots. Identify off-slot fallbacks as alternatives.
+     C. For specific food without a meal request omit meal_slot even if unusual at this hour.
+     D. For broad recommendation requests like "abhi kya khaun?" use meal_slot="now".
+     E. An explicit meal always overrides the clock. Use the user's latest preference on edits.
+     For light/halka or heavy/filling/bharpet pass meal_preference="light" or "heavy".
+     Keep these words and meal times out of query. Prefer matching labels, then neutral dishes.
+     Only describe a dish as light or heavy if its meal_preference says so. If the search
+     message reports no preference match, explain that first and ask before substituting.
+     These are culinary suggestions only. Never claim nutrition facts or future availability.
    - Translate search terms to English. Pass only dish keywords in query, quantity separately,
      veg_only=true for veg requests. For "kuch meetha" use cuisine="Desserts" and query="sweet".
      Use search_restaurants with match_mode="dish" for a specific dish or "restaurant"
