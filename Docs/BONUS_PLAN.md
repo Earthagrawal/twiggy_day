@@ -1,28 +1,60 @@
-# Twiggy Genie bonus plan
+# Time-of-Day (`meal_slot`) Dish Filtering Plan
 
-**Lead with time-of-day suggestions and demonstrate Hinglish in the same session.** Both paths already exist. The [project brief, page 2](Twiggy%20Genie%20Project%20Brief.pdf) lists **+30 for any working live bonus**. It does not promise another 30 for each additional feature.
+## Intention
 
-## What to demo
+Make Genie truly time-of-day aware at the **dish level**, not just via prompt hints.
 
-| Priority | Bonus | Evidence today | Remaining work |
-|---|---|---|---|
-| 1 | Time-of-day suggestions | Five IST meal slots produce different quick prompts. The chat shows the current time, slot and prompts. Ten local boundary checks passed. | Verify the hosted page and click one suggestion. No weather service needed. |
-| 2 | Hinglish | A real OpenRouter turn searched for sweets under ₹300, returned options and left the cart empty. | Repeat on the deployed app and show the tool trace and unchanged cart. |
-| 3 | Voice input and output | The mic records audio, Gemini transcribes it and browser speech synthesis reads replies when enabled. | Test both directions on the demo laptop over HTTPS. Check microphone permission, Gemini access and audible playback before promising this demo. |
-| 4 | Group ordering by shared link | Existing guest preferences support ordering for another person. They do not provide a shared cart link. | Defer. A future version needs expiring invites, restricted participant access, safe concurrent edits and host-only checkout. |
+Right now:
+- `get_ist_meal_context()` in [`backend/app/agent/genie.py`](../backend/app/agent/genie.py#L75) already computes the current IST clock and 5 meal slots: `Breakfast` (06–11), `Lunch` (11–16), `Evening Snacks` (16–19), `Dinner` (19–23), and `Late Night` (23–06), plus UI quick prompts (`GET /api/suggestions`).
+- **The gap:** the LLM only receives `recommended_cuisines` text hints. `search_restaurants` has **no** `meal_slot` parameter or dish-level mapping, so requests like *"breakfast"*, *"lunch"*, *"snacks"*, *"dinner"*, or *"late-night munchies"* cannot actually filter matching dishes.
+- **Dataset insight:** [`Dataset/extracted/twiggy_genie_v1/dishes.json`](../Dataset/extracted/twiggy_genie_v1/dishes.json) has 3,000 rows, **but only 46 unique base dish names** (the rest are just variant suffixes like `(Regular)`, `(Large)`, `(Combo)`, `(Special)`, `(Coastal)`).
 
-## One-minute walkthrough
+## Implementation Plan
 
-1. Open a fresh Bengaluru vegetarian guest session. Show the IST clock, current meal label and suggested prompts. A fresh profile avoids a previous favourite appearing first.
-2. Tap a meal suggestion. Open the tool trace and show the actual catalog result or the reason nothing fit. If an item was added, decline checkout and remove it before the next example.
-3. Say or type “Bhai kuch meetha khana hai, options dikhao under 300 rupees.” Show the matching options, prices and unchanged cart. Use text if voice has not passed its own check.
-4. To demonstrate the handoff to checkout, ask “Add one Mysore Masala Dosa from R001 to my cart and preview it.” Verify the address and total on the card. The local catalog returned ₹343. Stop at the card unless deliberately confirming a demo order.
+### 1. Create `backend/app/services/meal_slots.py`
+*(Note: an empty 0-byte placeholder may already exist — fill it.)*
 
-## Proof to collect after deployment
+- Define canonical `MealSlot` values:
+  - `"breakfast"`, `"lunch"`, `"evening_snacks"`, `"dinner"`, `"late_night"`
+- Add a single multi-label dictionary `DISH_MEAL_SLOTS` mapping all **46 unique base dish names** to a tuple of valid slots (for example: `"Idli Sambar": ("breakfast", "lunch", "dinner")`, `"Pani Puri": ("evening_snacks",)`).
+- Derive the base dish name by stripping the ` (` variant suffix before lookup so all 3,000 rows are covered cleanly without duplicating entries.
+- Provide helpers:
+  - `base_dish_name(name: str) -> str`
+  - `normalize_meal_slot(value: str | None) -> MealSlot | None` — support natural aliases (e.g., `"Evening Snacks"`, `"snack"`, `"afternoon"`, `"night"`, `"munchies"`) and raise `ValueError` on unknown values
+  - `get_meal_slots(dish_name: str) -> tuple[MealSlot, ...]`
+  - `matches_meal_slot(dish_name: str, slot: MealSlot) -> bool`
 
-- [ ] Compare the hosted chat with `GET /api/suggestions` for the same signed-in user. The meal windows in IST are breakfast 06–11, lunch 11–16, evening snacks 16–19, dinner 19–23 and late night 23–06. Reload after a boundary to fetch the new slot.
-- [ ] Run `.venv/Scripts/python evals/check_search.py 0` for a separate live-model Hinglish smoke check. It uses a local in-memory database. Test the hosted flow separately.
-- [ ] Record a short walkthrough showing the live URL, current time, prompts and tool results. Keep bearer tokens and private addresses out of the recording.
-- [ ] Link the recording and reproducible steps in the submission README. Claim only features that work on the hosted build.
+### 2. Filter inside `commerce.search_restaurants()`
+In [`backend/app/services/commerce.py`](../backend/app/services/commerce.py#L304), accept an optional `meal_slot: str | None = None` parameter and apply filters in this exact order:
 
-Implementation references include [meal context and transcription](../backend/app/agent/genie.py), [suggestions and voice routes](../backend/app/api/chat_routes.py) and [chat controls](../frontend/src/app/page.tsx). Streaming traces, preference memory and live tracking are separate good-to-have items in the brief.
+1. City scoping, open status, cuisine, min rating
+2. Lexical + semantic matching (`search.prepare` / `search.match`)
+3. Diet & allergen safety checks (`context.safety(dish)`), spice, ETA, `veg_only`
+4. **Optional `meal_slot` filter** — placed **before** `max_price` so `BUDGET_EXCEEDED` only fires for dishes that match the requested slot
+
+Additional requirements in `commerce.py`:
+- Raise `CommerceError("INVALID_MEAL_SLOT", ..., 400)` if `normalize_meal_slot()` rejects the input.
+- Include `or normalized_slot` in the empty-restaurant skip check so restaurants with zero matching dishes for that slot are omitted.
+- Add `meal_slots: list[MealSlot] = Field(default_factory=list)` to `Dish` in [`backend/app/responses.py`](../backend/app/responses.py#L63) and populate it in both `search_restaurants` and `get_menu`.
+
+### 3. Wire the optional `meal_slot` parameter across layers
+- **MCP server** ([`backend/app/mcp_server.py`](../backend/app/mcp_server.py#L41)): add optional `meal_slot: MealSlot | None = None` to the `search_restaurants` tool and forward it to `commerce.search_restaurants()`.
+- **REST API** ([`backend/app/api/routes.py`](../backend/app/api/routes.py#L215)): add optional `meal_slot: str | None = None` query param to `GET /api/restaurants` and forward it to `commerce.search_restaurants()`.
+- **Agent prompt** ([`backend/app/agent/genie.py`](../backend/app/agent/genie.py#L150)): inside `build_system_prompt()`, expose the canonical active IST slot key (`meal_slot="..."`) computed via `normalize_meal_slot(meal_context["meal_slot"])`. Instruct Genie to:
+  - Pass `meal_slot` when the user mentions a meal time (*breakfast, lunch, snacks, dinner, late night / munchies*) **or** asks broadly (*"what should I eat right now?"*).
+  - Leave `meal_slot` unset when the user requests a specific named dish without a meal-time constraint.
+
+### 4. Tests (`backend/tests/test_meal_slots.py`)
+*(Note: an empty 0-byte placeholder may already exist — fill it.)*
+
+- Verify **all 3,000 rows** in `dishes.json` resolve to valid non-empty `meal_slots`.
+- Verify `normalize_meal_slot()` alias mapping and `ValueError` / `INVALID_MEAL_SLOT` on invalid inputs.
+- Verify `build_system_prompt()` injects the canonical active IST `meal_slot`.
+- Verify REST (`GET /api/restaurants`) and MCP `search_restaurants` filter correctly when combining `query`, `city`, allergens/diet, `max_price`, and `meal_slot`.
+
+## Explicitly Out of Scope (Do NOT Do)
+
+- Do **not** create a separate 3,000-row dictionary table in SQLite/Postgres (no DB schema migration).
+- Do **not** add new keys to `get_ist_meal_context()`'s return dict (`MealContext` in [`backend/app/api/responses.py`](../backend/app/api/responses.py#L61) uses `extra="forbid"`, which would break `GET /api/suggestions`).
+- Do **not** force the clock's `meal_slot` onto explicit named-dish requests (e.g., asking for *Biryani* at 9 AM must still return Biryani unless the user asks for *breakfast*).
+- Do **not** weaken or alter existing city, allergen, diet, or budget guardrails.
