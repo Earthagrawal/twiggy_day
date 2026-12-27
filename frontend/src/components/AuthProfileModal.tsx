@@ -22,13 +22,14 @@ const ALLERGENS = ["peanut", "dairy", "egg", "gluten", "shellfish", "soy", "tree
 interface Props {
   open: boolean;
   onClose: () => void;
+  onSignOut: () => void;
   token: string | null;
   user: UserProfile | null;
   onAuthSuccess: (token: string, user: UserProfile) => void;
 }
 
-export function AuthProfileModal({ open, onClose, token, user, onAuthSuccess }: Props) {
-  const [tab, setTab] = useState<"profile" | "login" | "signup">(user ? "profile" : "profile");
+export function AuthProfileModal({ open, onClose, token, user, onAuthSuccess, onSignOut }: Props) {
+  const [tab, setTab] = useState<"profile" | "login" | "signup">(user ? "profile" : "login");
   const [name, setName] = useState(user?.name || "Earth");
   const [email, setEmail] = useState(user?.email?.includes("@twiggy.eval") ? "" : user?.email || "");
   const [password, setPassword] = useState("");
@@ -392,6 +393,9 @@ export function AuthProfileModal({ open, onClose, token, user, onAuthSuccess }: 
                 </button>
               </div>
               <div className="truncate font-mono text-[11px] text-slate-400">{token}</div>
+              <button type="button" className="mt-2 text-xs text-rose-300 underline" onClick={onSignOut}>
+                Sign out on this device
+              </button>
               <div className="flex items-center gap-1 text-[11px] text-emerald-400/90">
                 <ShieldCheck className="h-3 w-3" />
                 Every /mcp call isolates cart & orders strictly to this user.
