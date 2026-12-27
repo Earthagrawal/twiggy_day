@@ -30,9 +30,9 @@ Build **Twiggy Genie** — an AI-native food ordering platform across 6 Indian c
 | Auth & Data Model (M1) | Sign up/in, profile (address, diet, allergens, budget), strict per-user isolation, `POST /api/eval/token` | 10 | **Built & Tested (Local)** |
 | Commerce API (M2) | Filters (cuisine, veg, price, rating, ETA = prep + distance travel), closed-restaurant block, order lifecycle simulator | 15 | **Built & Tested — Hardening `W1, W2, W4`** |
 | MCP Server (M3) | 8 typed tools, Bearer auth, expiring `confirmation_id` from `preview_order` enforced in code, real MCP client tested | 20 | **Built & Tested (Local) — Needs External Client Check (`D3`)** |
-| Agent Quality (M4) | Uses `/mcp`, multi-turn edits, 1 clarifying Q when ambiguous, shows cart preview & waits for `"yes"` | 20 | **Built & Unit-Tested — Live LLM Blocked (`D1`)** |
+| Agent Quality (M4) | Uses `/mcp`, multi-turn edits, 1 clarifying Q when ambiguous, shows cart preview & waits for `"yes"` | 20 | **Built and tested locally with scripted models and live OpenRouter smoke checks** |
 | Guardrails (M5) | Code-enforced: allergen block, diet block, >₹2,000 re-confirm, prompt-injection neutralization, same-turn order/address lock | 15 | **Built & Tested — Hardening `W3`** |
-| Evals (M6) | Reproducible script on >=25 (target: 40) intents: task success, constraint violations, tool calls, latency, cost in README | 10 | **Harness Built (`evals/run_evals.py`) — Waiting on API Key (`D1`)** |
+| Evals (M6) | Reproducible script on >=25 (target: 40) intents: task success, constraint violations, tool calls, latency, cost in README | 10 | [Deterministic scoring implemented](../evals/README.md). Live 25-case attempt incomplete. OpenRouter HTTP 429. No publishable baseline yet. |
 | Engineering | Public repo (created post-brief), live deployment, `README.md`, `ARCHITECTURE.md`, unit/integration tests | 10 | **Tests Green (56/56) — Deploy & Docs Pending (`D2`)** |
 | Bonus (+30) | Hinglish + Cloud Voice Ordering (STT + TTS) + Time-of-day suggestions | +30 | **Scaffolded — Deferred Until Core M1–M6 Is Solid** |
 
@@ -101,3 +101,21 @@ Build **Twiggy Genie** — an AI-native food ordering platform across 6 Indian c
 | 2026-12-25 | Phase 0 Init | Verified HostelCode MCP access. Extracted dataset zip & verified schemas, 120 restaurants, 3,000 dishes, 40 intents. |
 | 2026-12-26 | v1 Vertical Slice + Tier-1 Hardening | Built M1–M5 backend, `/mcp` (8 tools), Genie Agent, Next.js UI (`npm run build` green), and `evals/run_evals.py`. Applied Tier-1 correctness/safety fixes (`R5`, `T2–T4`); offline `pytest` **8/8 green** (14.17s). Adopted workspace skills (`diagnosing-bugs`, `codebase-design`, `ponytail`, `break-ui`, `code-review`). |
 | 2026-12-26 | Post-v1 Audit & Discussion Workbook | Enabled `aiplatform.googleapis.com` on GCP project `788684335496`; hit `403 BILLING_DISABLED` on `AQ.` key (user arranging key separately). Created `Docs/V1_KNOWN_WEAK_CASES.md` cataloging Backend Weak Logics (`W1–W4`), Frontend Broken Cases (`F1–F3`), and Deployment/Live-Loop Gaps (`D1–D3`) for structured problem-by-problem solution discussion before coding v2 fixes. |
+
+### Search milestone (12)
+
+English MiniLM + NumPy search is shared across REST and MCP. See [setup and behavior](API_AND_MCP_CONTRACTS.md#hybrid-search-setup-and-behavior). The real catalog maps 3,000 IDs to 92 dish representations and 8 cuisines. Local pytest passed 67/67 with the model present. Disposable live OpenRouter checks covered Hinglish dessert discovery, unavailable chocolate lava cake and adding D0001 with a preview. These checks do not establish feasibility for the full intent set (10).
+
+### Allergen name checks (17)
+
+OrderContext.safety uses the existing ALLERGEN_ALIASES as whole words in dish names alongside structured labels and the egg classification. A name match adds a possible conflict and never clears a tag. Comparing all 3,000 catalog dishes against the previous checks found no additional conflicts. This cannot verify hidden ingredients and may conservatively block names such as “gluten-free” or “coconut milk”. No embeddings or model calls decide allergen eligibility.
+
+### Availability (10)
+
+Search returns structured empty-result messages. A scripted model with real MCP and a disposable database verified one model round and no substitute cart addition on a miss. Local tests passed 77/77. Evaluation feasibility moved to backlog item 26. Scoring is unchanged.
+
+### Checkout and response contracts (05, 18)
+
+The confirmation stores approved notes and binds cart identities, names, prices, quantities and order requirements. Old pending previews need to be refreshed on upgrade. See [checkout binding](API_AND_MCP_CONTRACTS.md#checkout-binding) and [response validation](API_AND_MCP_CONTRACTS.md#response-validation).
+
+Local verification passed 91/91 tests, including all eight MCP schemas, legacy JSON text, malformed responses, SQLite upgrade and cart price drift across ₹2,000. Frontend TypeScript checking passed. Live OpenRouter checks on disposable SQLite verified ₹343 with separate repeat consent and ₹2,401 with amount-specific confirmation and replay protection. Hosted PostgreSQL verification remains part of 25.
