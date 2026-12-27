@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from ..config import get_settings
+from ..config import get_settings, normalize_city
 from ..db import get_session_factory
 from ..models import ChatMessage, ChatSession, User, utcnow
 from ..services import commerce
@@ -204,7 +204,17 @@ You MUST use the provided Twiggy MCP tools for all catalog searches, menu lookup
      If nothing fits or BUDGET_EXCEEDED occurs, explain the shortfall and ask for a smaller
      quantity, cheaper choice or a new numeric budget. Never change the limit yourself.
    - For spicy requests, pass `min_spice=3` or `4`. For light/mild requests, pass `max_spice=2`.
-   - Pick the best safe, open option, call `add_to_cart`, and then call `preview_order`.
+   - Translate search terms to English. Pass only dish keywords in query, quantity separately,
+     veg_only=true for veg requests. For "kuch meetha" use cuisine="Desserts" and query="sweet".
+     Use search_restaurants with match_mode="dish" for a specific dish or "restaurant"
+     for a named restaurant. Use "auto" for broad discovery. Empty searches end the turn.
+     Use the active delivery city. Do not change it to find more matches.
+     When the cart requires an address, call preview_order to open the address form.
+   - For discovery or recommendation requests, present choices without adding anything.
+     For a named dish, prefer exact then phrase matches. Use each dish's own price and ETA.
+     If only semantic matches exist, say no exact match was found and ask which suggestion to add.
+     Never silently substitute. For an explicit add with a clear match, pick the best safe,
+     open option, call `add_to_cart`, then `preview_order`.
 
 === MANDATORY CONFIRMATION & HIGH-VALUE SAFETY RULES ===
 1. Call preview_order for a fresh itemized preview. The app displays the bill and asks for approval.
@@ -331,7 +341,7 @@ async def stream_chat_turn(
                 decision.reply = exc.message
                 if exc.code in {"INVALID_ADDRESS", "CITY_MISMATCH"}:
                     decision.preview = {**decision.address_edit, "requires_delivery_address": True,
-                                        "delivery_address": "", "confirmation_id": None}
+                                        "delivery_address": "", "confirmation_id": None, "expires_at": None}
                 decision.address_edit = None
         elif not decision.reply and not decision.placement:
             changed, question = await commerce.update_order_context(db, db_user, message=message)
@@ -357,7 +367,7 @@ async def stream_chat_turn(
 
     yield {"event": "session", "data": {"session_id": active_session_id, "title": active_session_title}}
 
-    if changed:
+    if changed or decision.address_edit is not None:
         yield {"event": "cart_updated", "data": cart_snapshot}
 
     router = None
@@ -370,6 +380,7 @@ async def stream_chat_turn(
             return
 
     tool_trace: list[dict[str, Any]] = []
+    suggestions: set[str] = set()
     full_reply_parts: list[str] = []
     total_input_tokens = 0
     total_output_tokens = 0
@@ -405,7 +416,8 @@ async def stream_chat_turn(
             ) as client:
                 result, elapsed = await client.call_tool("place_order", args)
         except Exception:
-            result = {"ok": False, "error": "Checkout status unknown. Check your orders before retrying."}
+            result = {"ok": False, "error_code": "CHECKOUT_UNKNOWN",
+                      "error": "Checkout status unknown. Check your orders before retrying."}
             elapsed = 0
         placed = result.get("ok") is True and bool(result.get("order_id"))
         details = result.get("details") or {}
@@ -510,10 +522,23 @@ async def stream_chat_turn(
                 # Execute each requested MCP tool call via /mcp (with deterministic seam safety guards)
                 tool_response_parts: list[types.Part] = []
                 # Process new exclusions before any same-batch cart writes.
-                for fc in sorted(function_calls, key=lambda f: f.name != PREFERENCE_TOOL["name"]):
+                misses = []
+                found = False
+                def call_order(fc):
+                    if fc.name == PREFERENCE_TOOL["name"]:
+                        return 0
+                    return 1 if fc.name in {"search_restaurants", "get_menu"} else 2
+
+                for fc in sorted(function_calls, key=call_order):
+                    if misses and not found and call_order(fc) == 2:
+                        break
                     call_id = getattr(fc, "id", None) or f"tc_{uuid.uuid4().hex[:8]}"
                     tool_name = fc.name
                     tool_args = dict(fc.args or {})
+                    if tool_name == "search_restaurants":
+                        tool_args["open_only"] = True
+                    elif tool_name == "get_menu":
+                        tool_args.update(orderable_only=True, safe_only=True)
                     if tool_name == "add_to_cart":
                         # Only user text sets a persistent chat limit. External clients can pass max_total.
                         tool_args.pop("max_total", None)
@@ -524,6 +549,16 @@ async def stream_chat_turn(
                     }
 
                     blocked_result: dict[str, Any] | None = None
+                    city = cart_snapshot["order_context"]["city"]
+                    if (tool_name == "search_restaurants" and tool_args.get("city")
+                            and normalize_city(tool_args["city"]) != city):
+                        blocked_result = {"ok": False, "error_code": "CITY_MISMATCH",
+                                          "error": f"The active delivery city is {city}. Check the destination first."}
+
+                    if (tool_name == "add_to_cart" and tool_args.get("quantity", 1) != 0
+                            and str(tool_args.get("dish_id", "")).strip().upper() in suggestions):
+                        blocked_result = {"ok": False, "error_code": "CHOICE_REQUIRED",
+                                          "error": "Ask the user to select this suggestion before adding it."}
 
                     if tool_name == "place_order":
                         blocked_result = {
@@ -564,7 +599,7 @@ async def stream_chat_turn(
                     else:
                         try:
                             tool_result, tool_ms = await mcp_client.call_tool(tool_name, tool_args)
-                            is_error = not bool(tool_result.get("ok", True))
+                            is_error = tool_result.get("ok") is not True
                         except Exception as exc:
                             tool_result = {"ok": False, "error": str(exc)}
                             tool_ms = 0
@@ -575,6 +610,19 @@ async def stream_chat_turn(
                     if (tool_name == "preview_order" and tool_result.get("ok") is True
                             and (tool_result.get("confirmation_id") or tool_result.get("requires_delivery_address"))):
                         preview = tool_result
+
+                    if (tool_name in {"search_restaurants", "get_menu"} and is_error
+                            and tool_result.get("error_code") in {"CITY_MISMATCH", "RESTAURANT_CLOSED"}):
+                        misses.append(tool_result["error"])
+                    if tool_name in {"search_restaurants", "get_menu"} and not is_error:
+                        if tool_result.get("reason") and tool_result.get("message"):
+                            misses.append(tool_result["message"])
+                        else:
+                            found = True
+                        hits = list(tool_result.get("dishes", []))
+                        for restaurant in tool_result.get("restaurants", []):
+                            hits.extend(restaurant.get("sample_dishes", []))
+                        suggestions.update(d["id"] for d in hits if d.get("match_type") == "semantic")
 
                     trace_entry = {
                         "id": call_id,
@@ -598,6 +646,11 @@ async def stream_chat_turn(
                         types.Part.from_function_response(name=tool_name, response=tool_result)
                     )
 
+                if misses and not found:
+                    reply = "\n".join(dict.fromkeys(misses))
+                    full_reply_parts[:] = [reply]
+                    yield {"event": "token", "data": {"delta": reply}}
+                    break
                 if router and preview:
                     # The trusted card and approval prompt finish checkout preparation.
                     break
