@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -104,6 +104,14 @@ async def init_db() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # create_all doesn't extend existing tables. Old receipts fail the new
+        # checkout fingerprint and must be previewed again before spending.
+        columns = await conn.run_sync(lambda c: inspect(c).get_columns("order_confirmations"))
+        if not any(column["name"] == "notes" for column in columns):
+            if_missing = "IF NOT EXISTS " if conn.dialect.name == "postgresql" else ""
+            await conn.exec_driver_sql(
+                f"ALTER TABLE order_confirmations ADD COLUMN {if_missing}notes TEXT NOT NULL DEFAULT ''"
+            )
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
