@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
-
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -18,6 +16,7 @@ from ..agent.genie import (
     stream_chat_turn,
     transcribe_audio_hinglish,
 )
+from . import responses as api
 from ..auth import bearer_scheme, get_current_user
 from ..db import get_db
 from ..models import ChatSession, User
@@ -34,7 +33,7 @@ class ChatRequest(BaseModel):
     checkout_address: str | None = Field(default=None, max_length=255)
 
 
-@chat_router.post("/api/chat/stream")
+@chat_router.post("/api/chat/stream", response_class=StreamingResponse, responses={200: {"content": {"text/event-stream": {}}}})
 async def api_chat_stream(
     payload: ChatRequest,
     request: Request,
@@ -57,9 +56,13 @@ async def api_chat_stream(
                 checkout_address=payload.checkout_address,
                 fastapi_app=fastapi_app,
             ):
-                yield f"event: {ev['event']}\ndata: {json.dumps(ev['data'], ensure_ascii=False)}\n\n"
+                event_data = api.CHAT_EVENTS[ev["event"]].model_validate(ev["data"])
+                yield f"event: {ev['event']}\ndata: {event_data.model_dump_json(exclude_unset=True)}\n\n"
+        except ValidationError:
+            error = api.ErrorEvent(error="Invalid event data. Check your cart and orders before retrying.")
+            yield f"event: error\ndata: {error.model_dump_json()}\n\n"
         except Exception as exc:
-            yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
+            yield f"event: error\ndata: {api.ErrorEvent(error=str(exc)).model_dump_json()}\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -68,7 +71,7 @@ async def api_chat_stream(
     )
 
 
-@chat_router.post("/api/chat")
+@chat_router.post("/api/chat", response_model=api.ChatResponse | api.ChatFailure, response_model_exclude_unset=True)
 async def api_chat_sync(
     payload: ChatRequest,
     request: Request,
@@ -87,7 +90,7 @@ async def api_chat_sync(
     )
 
 
-@chat_router.get("/api/chat/sessions")
+@chat_router.get("/api/chat/sessions", response_model=api.Sessions)
 async def api_list_sessions(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -113,7 +116,7 @@ async def api_list_sessions(
     }
 
 
-@chat_router.get("/api/chat/sessions/{session_id}")
+@chat_router.get("/api/chat/sessions/{session_id}", response_model=api.History)
 async def api_get_session(
     session_id: str,
     user: User = Depends(get_current_user),
@@ -146,7 +149,7 @@ async def api_get_session(
     }
 
 
-@chat_router.get("/api/suggestions")
+@chat_router.get("/api/suggestions", response_model=api.Suggestions, response_model_exclude_unset=True)
 async def api_suggestions(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -166,7 +169,7 @@ async def api_suggestions(
     }
 
 
-@chat_router.post("/api/voice/transcribe")
+@chat_router.post("/api/voice/transcribe", response_model=api.Transcript)
 async def api_voice_transcribe(
     audio: UploadFile = File(...),
     user: User = Depends(get_current_user),
