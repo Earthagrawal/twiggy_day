@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from . import search
+from .meal_slots import MealPreference, current_slot, meal_labels, normalize_meal_slot
 from ..config import get_city_center, get_settings, normalize_city
 from ..guardrails import (
     normalize_diet,
@@ -307,6 +308,8 @@ async def search_restaurants(
     *,
     query: str | None = None,
     match_mode: Literal["auto", "dish", "restaurant"] = "auto",
+    meal_slot: str | None = None,
+    meal_preference: MealPreference | None = None,
     veg_only: bool = False,
     cuisine: str | None = None,
     city: str | None = None,
@@ -343,7 +346,22 @@ async def search_restaurants(
         stmt = stmt.where(Restaurant.rating >= float(min_rating))
 
     restaurants = (await db.execute(stmt)).scalars().all()
+    inferred = meal_slot == "now"
+    try:
+        slot = current_slot() if inferred else normalize_meal_slot(meal_slot)
+    except ValueError as exc:
+        raise CommerceError("INVALID_MEAL_SLOT", str(exc), 400) from exc
     q_lower, similarities = await search.prepare(query)
+    require_slot = slot and not (inferred or q_lower or cuisine)
+
+    def rank(dish):
+        return (
+            search.relevance(dish, similarities),
+            bool(slot and slot not in dish["meal_slots"]),
+            0 if not meal_preference or dish["meal_preference"] == meal_preference
+            else 1 if dish["meal_preference"] is None else 2,
+        )
+
     if match_mode != "auto":
         similarities = {}
     results = []
@@ -371,6 +389,9 @@ async def search_restaurants(
             kind = search.match(q_lower, similarities, dish, rest_text_match)
             if not kind or (veg_only and dish.veg_type != "veg"):
                 continue
+            labels = meal_labels(dish.name)
+            if require_slot and slot not in labels["meal_slots"]:
+                continue
             if max_price is not None and dish.price > int(max_price):
                 over_budget = True
                 continue
@@ -378,6 +399,7 @@ async def search_restaurants(
                 {
                     "id": dish.id,
                     "match_type": kind,
+                    **labels,
                     "name": dish.name,
                     "price": dish.price,
                     "veg_type": dish.veg_type,
@@ -390,7 +412,7 @@ async def search_restaurants(
             )
 
         if not matching_dishes and (
-            q_lower or veg_only
+            q_lower or veg_only or slot or meal_preference
             or max_price is not None
             or min_spice is not None
             or max_spice is not None
@@ -400,7 +422,7 @@ async def search_restaurants(
             continue
 
         matching_dishes.sort(key=lambda d: (
-            search.relevance(d, similarities), -d["rating"], d["price"], d["eta_minutes"], d["id"]
+            rank(d), -d["rating"], d["price"], d["eta_minutes"], d["id"]
         ))
         min_eta = min((d["eta_minutes"] for d in matching_dishes), default=15 + travel_mins)
         min_dish_price = min((d["price"] for d in matching_dishes), default=None)
@@ -422,20 +444,28 @@ async def search_restaurants(
                 "estimated_eta_minutes": min_eta,
                 "min_matching_price": min_dish_price,
                 "matching_dish_count": len(matching_dishes),
-                "sample_dishes": search.samples(matching_dishes),
+                "sample_dishes": matching_dishes[:3] if slot or meal_preference else search.samples(matching_dishes),
                 "catalog_injection_sanitized": injection_stripped,
             }
         )
 
     results.sort(key=lambda r: (
-        search.relevance(r["sample_dishes"][0], similarities) if r["sample_dishes"] else (5, 0),
+        rank(r["sample_dishes"][0]) if r["sample_dishes"] else ((5, 0), False, False),
         -r["rating"], r["estimated_eta_minutes"], r["id"]))
     capped = results[: max(1, min(limit, 30))]
     unavailable = {}
     if not capped:
         reason = "BUDGET_EXCEEDED" if over_budget else await _missing_reason(
             db, q_lower, similarities, match_mode, target_city, cuisine, open_only)
-        unavailable = search.unavailable(reason, query or cuisine, target_city, budget)
+        unavailable = search.unavailable(reason, query or cuisine or slot, target_city, budget)
+    elif meal_preference and not any(
+        dish["meal_preference"] == meal_preference
+        for restaurant in capped for dish in restaurant["sample_dishes"]
+    ):
+        unavailable["message"] = (
+            f"No returned dish is marked {meal_preference}. These are alternatives only. "
+            "Ask before substituting."
+        )
 
     return {
         "ok": True,
@@ -506,6 +536,7 @@ async def get_menu(
             {
                 "id": dish.id,
                 "match_type": kind,
+                **meal_labels(dish.name),
                 "restaurant_id": dish.restaurant_id,
                 "name": dish.name,
                 "veg_type": dish.veg_type,
