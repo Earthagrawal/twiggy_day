@@ -30,3 +30,6 @@ Thumbs.db
 evals/results/*.json
 
 .search/
+
+
+Docs/EVALUATION_WALKTHROUGH.md
