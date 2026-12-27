@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import json
+from typing import Literal
+
 from contextvars import ContextVar
 
 from mcp.server.mcpserver import MCPServer
@@ -10,6 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from . import responses as out
 from .auth import resolve_user_from_token
 from .db import get_session_factory
 from .models import User
@@ -31,10 +33,6 @@ async def _load_authenticated_user(db) -> User:
     return user
 
 
-def _format_result(data: dict) -> str:
-    return json.dumps(data, ensure_ascii=False)
-
-
 # ---------------------------------------------------------------------------
 # Required 8 MCP Tools (exact names from contract)
 # ---------------------------------------------------------------------------
@@ -42,6 +40,8 @@ def _format_result(data: dict) -> str:
 
 async def search_restaurants(
     query: str | None = None,
+    match_mode: Literal["auto", "dish", "restaurant"] = "auto",
+    veg_only: bool = False,
     cuisine: str | None = None,
     city: str | None = None,
     max_price: int | None = None,
@@ -52,9 +52,11 @@ async def search_restaurants(
     min_spice: int | None = None,
     max_spice: int | None = None,
     open_only: bool = True,
-) -> str:
+) -> out.ToolResult[out.SearchResponse]:
     """Search Twiggy restaurants & matching dishes filtered by city, cuisine, price, rating, spice (0-5), and ETA.
 
+    Use match_mode=dish for specific dishes, restaurant for named restaurants and auto for discovery.
+    Use English dish keywords without quantity. Semantic hits are suggestions only.
     max_price limits unit price. max_total includes the current cart plus quantity copies.
     Defaults to the active order's city and filters by its diet and allergens.
     Other cities can be browsed, but only open restaurants in the delivery city can take orders.
@@ -68,6 +70,8 @@ async def search_restaurants(
                 db,
                 user,
                 query=query,
+                match_mode=match_mode,
+                veg_only=veg_only,
                 cuisine=cuisine,
                 city=city,
                 max_price=max_price,
@@ -81,22 +85,24 @@ async def search_restaurants(
                 safe_dishes_only=True,
                 wrap_untrusted=True,
             )
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.SearchResponse].model_validate(res)
 
 
 async def get_menu(
     restaurant_id: str,
     query: str | None = None,
+    veg_only: bool = False,
     max_price: int | None = None,
     max_total: int | None = None,
     quantity: int = 1,
     min_spice: int | None = None,
     max_spice: int | None = None,
     safe_only: bool = False,
-) -> str:
-    """Fetch a restaurant's menu (e.g. restaurant_id='R001') with ETA, spice, allergens, and per-user safety flags. max_total includes the cart plus quantity copies."""
+    orderable_only: bool = False,
+) -> out.ToolResult[out.MenuResponse]:
+    """Fetch a menu with ETA, spice and allergens. orderable_only requires an open restaurant in the delivery city and filters unsafe dishes. max_total includes the cart plus quantity copies."""
     factory = get_session_factory()
     async with factory() as db:
         try:
@@ -106,17 +112,19 @@ async def get_menu(
                 user,
                 restaurant_id=restaurant_id,
                 query=query,
+                veg_only=veg_only,
                 max_price=max_price,
                 max_total=max_total,
                 quantity=quantity,
                 min_spice=min_spice,
                 max_spice=max_spice,
                 safe_only=safe_only,
+                orderable_only=orderable_only,
                 wrap_untrusted=True,
             )
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.MenuResponse].model_validate(res)
 
 
 async def add_to_cart(
@@ -125,7 +133,7 @@ async def add_to_cart(
     replace_cart: bool = False,
     set_quantity: bool = False,
     max_total: int | None = None,
-) -> str:
+) -> out.ToolResult[out.CartResponse]:
     """Add or update a dish (e.g. dish_id='D0001') in the user's cart. Set quantity=0 to remove.
 
     Optional max_total sets or tightens the cart limit on a successful addition.
@@ -144,27 +152,27 @@ async def add_to_cart(
                 set_quantity=set_quantity,
                 max_total=max_total,
             )
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.CartResponse].model_validate(res)
 
 
-async def view_cart() -> str:
+async def view_cart() -> out.ToolResult[out.CartResponse]:
     """View the authenticated user's current cart, itemized total, ETA, and budget warnings."""
     factory = get_session_factory()
     async with factory() as db:
         try:
             user = await _load_authenticated_user(db)
             res = await commerce.view_cart(db, user)
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.CartResponse].model_validate(res)
 
 
 async def preview_order(
     delivery_address: str | None = None,
     notes: str = "",
-) -> str:
+) -> out.ToolResult[out.PreviewResponse]:
     """Preview the current cart, validate all guardrails, and generate an expiring confirmation_id for place_order."""
     factory = get_session_factory()
     async with factory() as db:
@@ -173,19 +181,20 @@ async def preview_order(
             res = await commerce.preview_order(
                 db, user, delivery_address=delivery_address, notes=notes
             )
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.PreviewResponse].model_validate(res)
 
 
 async def place_order(
     confirmation_id: str,
     confirm_high_value: bool = False,
-    notes: str = "",
-) -> str:
+    notes: str | None = None,
+) -> out.ToolResult[out.OrderResponse]:
     """Place an order using a valid, unexpired confirmation_id returned by preview_order.
 
     After user approval submit the preview ID with confirm_high_value=false.
+    Omit notes to keep the approved instructions. Changes require a fresh preview.
     Above ₹2,000 the result is HIGH_VALUE_CONFIRMATION_REQUIRED. No order exists yet.
     Show the quantity and total, ask again, then submit details.confirmation_id
     with confirm_high_value=true only after separate approval. Never reuse the old ID.
@@ -201,33 +210,33 @@ async def place_order(
                 confirm_high_value=confirm_high_value,
                 notes=notes,
             )
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.OrderResponse].model_validate(res)
 
 
-async def track_order(order_id: str) -> str:
+async def track_order(order_id: str) -> out.ToolResult[out.OrderResponse]:
     """Track an order's live lifecycle status (PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED)."""
     factory = get_session_factory()
     async with factory() as db:
         try:
             user = await _load_authenticated_user(db)
             res = await commerce.track_order(db, user, order_id=order_id)
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.OrderResponse].model_validate(res)
 
 
-async def cancel_order(order_id: str, reason: str = "") -> str:
+async def cancel_order(order_id: str, reason: str = "") -> out.ToolResult[out.CancelResponse]:
     """Cancel an order belonging to the authenticated user if it has not yet started preparing."""
     factory = get_session_factory()
     async with factory() as db:
         try:
             user = await _load_authenticated_user(db)
             res = await commerce.cancel_order(db, user, order_id=order_id, reason=reason)
-            return _format_result(res)
         except CommerceError as exc:
-            return _format_result(exc.to_dict())
+            res = exc.to_dict()
+        return out.ToolResult[out.CancelResponse].model_validate(res)
 
 
 # ---------------------------------------------------------------------------
