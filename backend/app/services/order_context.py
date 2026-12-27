@@ -37,6 +37,8 @@ class Preferences(BaseModel):
             self.allergens = sorted(set(self.allergens or []) | set(other.allergens))
         if other.budget is not None:
             self.budget = other.budget
+        if any(p in ("light", "heavy") for p in other.additional_preferences):
+            self.additional_preferences = [p for p in self.additional_preferences if p not in ("light", "heavy")]
         self.additional_preferences = list(dict.fromkeys(
             self.additional_preferences + other.additional_preferences
         ))[-20:]
@@ -190,7 +192,7 @@ def extract(text: str, answering: bool) -> Preferences:
         value = int(amount[1].replace(",", ""))
         if 0 <= value < 10**8:
             prefs.budget = value
-    for m in re.finditer(r"\b(?:light|less sugar|low[- ]sugar|sugar[- ]free|less sweet|less spicy|not spicy|"
+    for m in re.finditer(r"\b(?:light|heavy|less sugar|low[- ]sugar|sugar[- ]free|less sweet|less spicy|not spicy|"
                          r"mild|extra spicy|spicy|less oil|low salt|(?:doesn't like|don't like|dislikes?) [^.,!?]{1,60})\b", text):
         prefs.additional_preferences.append(m[0])
     return prefs
