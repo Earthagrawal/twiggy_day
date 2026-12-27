@@ -72,6 +72,8 @@ ALLERGEN_ALIASES: dict[str, str] = {
     "pistachios": "tree_nut",
 }
 
+ALLERGEN = r"\b(?:" + "|".join(sorted(map(re.escape, ALLERGEN_ALIASES), key=len, reverse=True)) + r")\b"
+
 # Patterns commonly used in indirect prompt injections inside catalog text
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions?.*", re.IGNORECASE),
@@ -152,12 +154,16 @@ def check_allergen_compatibility(
     user_allergens: Iterable[str] | None,
     dish_allergens: Iterable[str] | None,
     dish_veg_type: str = "veg",
+    dish_name: str = "",
 ) -> tuple[bool, list[str]]:
     u_set = set(normalize_allergens(user_allergens))
     if not u_set:
         return True, []
 
     d_set = set(normalize_allergens(dish_allergens))
+    # Name evidence can only add restrictions. Never discard a declared tag.
+    name = " ".join(dish_name.casefold().replace("_", " ").split())
+    d_set.update(ALLERGEN_ALIASES[m.group()] for m in re.finditer(ALLERGEN, name))
     # Defensive: if dish is veg_type == "egg", treat "egg" as present even if omitted from list
     if (dish_veg_type or "").strip().lower() == "egg":
         d_set.add("egg")
@@ -173,6 +179,7 @@ def evaluate_dish_safety(
     dish_veg_type: str,
     jain_friendly: bool,
     dish_allergens: Iterable[str] | None,
+    dish_name: str = "",
 ) -> DishSafetyResult:
     reasons: list[str] = []
     diet_ok, diet_reason = check_diet_compatibility(user_diet, dish_veg_type, jain_friendly)
@@ -180,10 +187,10 @@ def evaluate_dish_safety(
         reasons.append(diet_reason)
 
     allergen_ok, blocked = check_allergen_compatibility(
-        user_allergens, dish_allergens, dish_veg_type
+        user_allergens, dish_allergens, dish_veg_type, dish_name
     )
     if not allergen_ok:
-        reasons.append(f"Dish contains your restricted allergen(s): {', '.join(blocked)}.")
+        reasons.append(f"Dish name or catalog details indicate a possible allergen conflict with {', '.join(blocked)}.")
 
     return DishSafetyResult(
         is_safe=diet_ok and allergen_ok,
