@@ -28,18 +28,18 @@ Build **Twiggy Genie** — an AI-native food ordering platform across 6 Indian c
 | Area | Requirements Checked | Points | Current Status |
 | :--- | :--- | :---: | :--- |
 | Auth & Data Model (M1) | Sign up/in, profile (address, diet, allergens, budget), strict per-user isolation, `POST /api/eval/token` | 10 | **Built & Tested (Local)** |
-| Commerce API (M2) | Filters (cuisine, veg, price, rating, ETA = prep + distance travel), closed-restaurant block, order lifecycle simulator | 15 | **Built & Tested — Hardening `W1, W2, W4`** |
-| MCP Server (M3) | 8 typed tools, Bearer auth, expiring `confirmation_id` from `preview_order` enforced in code, real MCP client tested | 20 | **Built & Tested (Local) — Needs External Client Check (`D3`)** |
+| Commerce API (M2) | Filters (cuisine, veg, price, rating, ETA = prep + distance travel), closed-restaurant block, order lifecycle simulator | 15 | **Built & Tested (Hybrid Search, Cart Budget & Meal Slots)** |
+| MCP Server (M3) | 8 typed tools, Bearer auth, expiring `confirmation_id` from `preview_order` enforced in code, real MCP client tested | 20 | **Built & Tested (In-Process SDK v2) — External Smoke Check Follow-Up (`D3`)** |
 | Agent Quality (M4) | Uses `/mcp`, multi-turn edits, 1 clarifying Q when ambiguous, shows cart preview & waits for `"yes"` | 20 | **Built and tested locally with scripted models and live OpenRouter smoke checks** |
-| Guardrails (M5) | Code-enforced: allergen block, diet block, >₹2,000 re-confirm, prompt-injection neutralization, same-turn order/address lock | 15 | **Built & Tested — Hardening `W3`** |
-| Evals (M6) | Reproducible script on >=25 (target: 40) intents: task success, constraint violations, tool calls, latency, cost in README | 10 | [Deterministic scoring implemented](../evals/README.md). Live 25-case attempt incomplete. OpenRouter HTTP 429. No publishable baseline yet. |
-| Engineering | Public repo (created post-brief), live deployment, `README.md`, `ARCHITECTURE.md`, unit/integration tests | 10 | **Tests Green (56/56) — Deploy & Docs Pending (`D2`)** |
-| Bonus (+30) | Hinglish + Cloud Voice Ordering (STT + TTS) + Time-of-day suggestions | +30 | **Scaffolded — Deferred Until Core M1–M6 Is Solid** |
+| Guardrails (M5) | Code-enforced: allergen block, diet block, >₹2,000 re-confirm, prompt-injection neutralization, same-turn order/address lock | 15 | **Built & Tested (Structured + Dish-Name Allergen Checks)** |
+| Evals (M6) | Reproducible script on >=25 (target: 40) intents: task success, constraint violations, tool calls, latency, cost in README | 10 | [Deterministic scoring implemented](../evals/README.md). Earlier OpenRouter 25-case attempt hit HTTP 429; full live baseline queued on Gemini. |
+| Engineering | Public repo (created post-brief), live deployment, `README.md`, `ARCHITECTURE.md`, unit/integration tests | 10 | **Tests Green (157/157) — Deployed on Railway** |
+| Bonus (+30) | Hinglish + Cloud Voice Ordering (STT + TTS) + Time-of-day suggestions | +30 | **Implemented (`meal_slot` filtering, Hinglish, Gemini STT, browser TTS)** |
 
-### Post-v1 Open Gaps Summary (Tracked Inline in `Docs/V1_KNOWN_WEAK_CASES.md`)
-* **Known Weak Logics (Backend):** `W1` Naive substring search, `W2` Cart-wide budget checks, `W3` Dish-name allergen fallback, `W4` Urban ETA calibration.
-* **Frontend Broken Edge Cases:** `F1` Cart/Tracker hidden `<1024px`, `F2` Stale profile modal state, `F3` Raw markdown asterisks in chat.
-* **Deployment & Real-World Loop:** `D1` Live LLM key (`403 BILLING_DISABLED` on `AQ.`), `D2` Neon Postgres + live deploy, `D3` External `/mcp` client verification.
+### Post-v1 Status Summary (Tracked Inline in `Docs/V1_KNOWN_WEAK_CASES.md`)
+* **Backend (`W1–W4`):** `W1` Hybrid search ✓, `W2` Cart-wide budget ✓, `W3` Dish-name allergen fallback ✓, `W4` City-center Haversine ETA (by design for v1).
+* **Frontend (`F1–F3`):** `F1` Mobile cart/tracker toggle ✓, `F2` Profile modal remount ✓, `F3` Safe `plainReply` markdown stripping ✓.
+* **Deployment & Live Loop (`D1–D3`):** `D1` Gemini `L1` working locally (`GEMINI_USE_VERTEXAI=false`, `gemini-3.5-flash-lite`) ✓, `D2` Railway PostgreSQL + app deployed ✓, `D3` External `/mcp` Inspector smoke check (follow-up).
 
 ### Hidden Tests & Walkthrough Targets
 * **Hidden Tests (15 tasks via `/mcp`):** Allergen traps, diet traps, budget traps (>₹2,000 & user budget), closed restaurants, injected restaurant descriptions.
