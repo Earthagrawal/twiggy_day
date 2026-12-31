@@ -2,25 +2,22 @@
 
 > **How We Use This Document:** Every known weakness, broken frontend edge case, and pending deployment gap after **v1** is listed below. As we discuss and lock each solution, we write the agreed **Decision & Solution** directly beneath that specific problem (inline, before the next item), then implement and verify it with tests.
 
-**Current Verified Baseline (v1):**
-- Backend tests: **8/8 passing** (`pytest backend/tests/ -v`, 14.17s, zero DB locks).
-- Frontend production build: **passing** (`npm run build`, exit code 0).
-- Tier-1 correctness & safety (`R1–R5`, `T2–T4`): **locked in code & tested**.
-- Active strategy: **Concrete M1–M6 foundation first** (Bonus features deferred until core is solid).
+**Current Verified Baseline:**
+- Backend tests: **157/157 passing** (`.venv\Scripts\python.exe -m pytest backend/tests/ -q`, 69.13s).
+- Frontend TypeScript check & production build: **passing**.
+- Core correctness, safety & hybrid search (`W1–W3`, `F1–F3`, `D1–D2`): **implemented and verified**.
+- Remaining follow-up: external `/mcp` client smoke check (`D3`) and full 40-intent live benchmark.
 
 ---
 
 ## Section 1: Known Weak Logics (Backend)
 
 ### W1. Weak Search — Naive Substring Match
-- **Status:** `Open — Ready for Discussion`
-- **Where:** `backend/app/services/commerce.py` (`search_restaurants`, `get_menu`)
-- **What Happens Today:** Search checks `q_lower in dish.name.lower()` (or restaurant name/cuisine).
-- **Why It Breaks:** Multi-word natural queries like `"light jain lunch"`, `"spicy paneer bowl"`, or `"sweet dessert"` look for the exact continuous phrase inside a dish name and return **0 matches**, even when safe, valid dishes exist.
-- **Impact:** High — directly causes empty-cart / wrong-item failures across the 40 eval intents and real user chat.
+- **Status:** `Resolved — Implemented & Tested`
+- **Where:** `backend/app/services/search.py`, `backend/app/services/commerce.py` (`search_restaurants`)
 
 #### Decision & Solution (W1)
-> _Pending discussion. We will lock the search ranking/matching approach here before editing `commerce.py`._
+> Replaced substring matching with hybrid lexical + MiniLM ONNX semantic search (`services/search.py`), wired into `commerce.search_restaurants()`, with optional `meal_slot` filtering and ranking. Covered by `test_ranked_catalog_and_filters` and `test_semantic_search_real_catalog`.
 
 ---
 
@@ -31,96 +28,75 @@ Catalog prices are final. A ₹290 dish costs ₹290. Search and menu reserve ex
 ---
 
 ### W3. Dish-Name Allergen Fallback Gap
-- **Status:** `Open — Ready for Discussion`
+- **Status:** `Resolved — Implemented & Tested`
 - **Where:** `backend/app/guardrails.py` (`check_allergen_compatibility`, `evaluate_dish_safety`)
-- **What Happens Today:** Checks structured `dish.allergens` list plus a defensive rule for `veg_type == "egg"`.
-- **Why It Breaks:** If any dish (in dataset or future hidden tests) explicitly names an allergen in its title (e.g., `"Prawn Curry"`, `"Peanut Chutney"`, `"Cashew Pulao"`, `"Paneer Tikka"`) while having an incomplete `allergens` array, it could slip past the code guardrail.
-- **Impact:** High (Safety) — allergen safety is a zero-tolerance hidden-test category.
 
 #### Decision & Solution (W3)
-> _Pending discussion. We will lock the dish-name allergen keyword fallback rules (and false-positive checks like "eggplant", "butternut", "coconut") here._
+> Added word-boundary `ALLERGEN_ALIASES` regex matching on `dish_name` alongside structured `dish.allergens` and `veg_type == "egg"` fallback. Covered by `test_dish_name_allergen_evidence` and `test_missing_shellfish_tag_in_catalog`.
 
 ---
 
 ### W4. Urban ETA Travel-Time Heuristic
-- **Status:** `Open — Optional / Medium Priority`
+- **Status:** `By Design — v1 Scope`
 - **Where:** `backend/app/services/commerce.py` (`estimate_travel_minutes`)
-- **What Happens Today:** Uses straight-line Haversine distance with `max(5, round(dist_km * 3.5))`.
-- **Why It Breaks:** Straight-line distance slightly underestimates real road distance (~1.3x urban road factor), though changing it blindly could push borderline `"arrives in 30 minutes"` intents over 30 mins.
-- **Impact:** Medium — should be checked against the actual Bengaluru/Mumbai/etc. coordinates in `Dataset/` before touching.
 
 #### Decision & Solution (W4)
-> _Pending discussion. Decide whether to keep current formula for v1/v2 or calibrate against dataset ETA distribution._
+> Kept deterministic city-center Haversine + `max(5, round(dist_km * 3.5))` + `max(prep_minutes)` so search, preview and tracking stay consistent with zero external Maps API dependency; road-network calibration is out of scope for v1.
 
 ---
 
 ## Section 2: Frontend Broken Edge Cases
 
 ### F1. Cart & Order Tracker Hidden on Mobile / Narrow Viewports
-- **Status:** `Open — Ready for Discussion`
-- **Where:** `frontend/src/app/page.tsx` (`hidden lg:block` around `<CartAndOrdersPanel />`)
-- **What Happens Today:** Below `1024px` viewport width (phones, tablets, or split-screen demo windows), the entire right column disappears with no toggle button.
-- **Why It Breaks:** Users or evaluators testing on a half-screen browser window cannot see their live cart, change quantities, or view the live SSE order tracker.
-- **Impact:** Medium-High — breaks core visible UI requirement on narrow screens.
+- **Status:** `Resolved — Implemented`
+- **Where:** `frontend/src/app/page.tsx`
 
 #### Decision & Solution (F1)
-> _Pending discussion. We will lock the simplest responsive drawer / tab toggle design here._
+> Added a responsive `lg:hidden` toggle bar (`panelOpen`) so narrow/mobile viewports switch cleanly between chat and the live cart/order tracker without hiding controls. Covered by `frontend/tests/recovery.cjs`.
 
 ---
 
 ### F2. Stale Profile Modal State After Async Hydration
-- **Status:** `Open — Ready for Discussion`
-- **Where:** `frontend/src/components/AuthProfileModal.tsx` (`useState(user?.city || ...)` lines ~31–38)
-- **What Happens Today:** Form fields initialize once on first mount before `fetchProfile()` completes.
-- **Why It Breaks:** When the user opens **Profile & Token**, fields can display hardcoded initial defaults instead of their actual loaded `user` profile (or stale data after switching to a new Eval Token).
-- **Impact:** Medium — confusing profile/diet display when testing different guardrail profiles in the UI.
+- **Status:** `Resolved — Implemented`
+- **Where:** `frontend/src/components/AuthProfileModal.tsx`
 
 #### Decision & Solution (F2)
-> _Pending discussion. Simple `useEffect` sync when `open` or `user` changes._
+> `AuthProfileModal` remounts `<ProfileDialog key={props.user?.id} ... />` whenever opened or when the signed-in user changes, preventing stale defaults or cross-account form state.
 
 ---
 
 ### F3. Raw Markdown Rendered Literally in Chat Bubbles
-- **Status:** `Open — Ready for Discussion`
-- **Where:** `frontend/src/app/page.tsx` (chat bubble rendering `msg.content` with `whitespace-pre-wrap`)
-- **What Happens Today:** Genie outputs formatted text like `Reply **yes** to confirm` and `* Item 1`, which renders literally with raw `**` asterisks.
-- **Why It Breaks:** Looks unpolished in live demos and makes itemized order previews harder to scan quickly.
-- **Impact:** Medium — easy, safe fix without introducing `dangerouslySetInnerHTML` XSS risk.
+- **Status:** `Resolved — Implemented`
+- **Where:** `frontend/src/app/page.tsx` (`plainReply`)
 
 #### Decision & Solution (F3)
-> _Pending discussion. Decide between a tiny safe React bold/bullet parser vs `react-markdown`._
+> Added `plainReply()` to strip markdown headings/emphasis/backticks and render clean `•` bullets safely without introducing `dangerouslySetInnerHTML`.
 
 ---
 
-## Section 3: Deployment & Real-World Loop (Pending)
+## Section 3: Deployment & Real-World Loop
 
-### D1. Live LLM Eval Blocked on Billing / Working API Key
-- **Status:** `Blocked — User Arranging API Key`
-- **Where:** `.env` (`GEMINI_API_KEY`) & `evals/run_evals.py`
-- **What Happens Today:** Current `AQ.` Vertex Express key authenticates to GCP project `788684335496` (`aiplatform.googleapis.com` is now enabled), but fails with `403 BILLING_DISABLED`.
-- **Why It Matters:** Offline tests mock Gemini; we cannot measure real Task Success %, Constraint Violation %, Tool Calls, Latency, or Cost across 25–40 intents until a working LLM API key is plugged in.
+### D1. Live LLM API Key Configuration
+- **Status:** `Resolved Locally`
+- **Where:** `.env`, `backend/app/config.py`, `backend/app/agent/genie.py`
 
 #### Decision & Solution (D1)
-> _Pending user's API key choice (AI Studio `AIza...` key, GCP billing on `788684335496`, or switching `genie.py` to another available OpenAI-compatible provider like Groq/OpenRouter)._
+> Active top `GEMINI_API_KEY` works without billing using `GEMINI_USE_VERTEXAI=false` and `GEMINI_MODEL=gemini-3.5-flash-lite` (verified live on text, tool calling, audio and streaming). Full 40-intent benchmark remains queued after earlier OpenRouter free-tier HTTP 429 limits.
 
 ---
 
-### D2. Cloud Deployment & Neon Postgres Migration
-- **Status:** `Pending — After Core Offline Fixes & Local Eval`
-- **Where:** `backend/app/db.py`, `backend/scripts/seed.py`, hosting configs
-- **What Happens Today:** Backend runs locally on SQLite (`WAL` mode). Postgres (`asyncpg` + `sslmode`) normalization code exists in `db.py`, but has not yet been tested against a live Neon Postgres DB or deployed to Render/Railway + Vercel.
-- **Why It Matters:** Required for always-on public URL + live remote `/mcp` evaluation.
+### D2. Cloud Deployment & PostgreSQL Migration
+- **Status:** `Resolved — Deployed & Seeded`
+- **Where:** `Dockerfile`, `.dockerignore`, `backend/app/db.py`, Railway
 
 #### Decision & Solution (D2)
-> _Pending discussion. Lock hosting targets (Neon + Render/Railway + Vercel) and run Postgres seed + smoke verification._
+> Railway PostgreSQL is deployed and seeded (120 restaurants, 3,000 dishes verified), root `Dockerfile` + `.dockerignore` are pushed, and the live frontend runs at `https://frontend-production-f0e696b9.up.railway.app/`.
 
 ---
 
 ### D3. External Live `/mcp` Client Verification
-- **Status:** `Pending — After Deployment (or Local Tunnel)`
+- **Status:** `Follow-Up Check`
 - **Where:** `/mcp` Streamable HTTP endpoint (`backend/app/mcp_server.py`)
-- **What Happens Today:** Tested programmatically via `httpx` and `TwiggyMCPClient` in `pytest`, not yet verified from an external real MCP client (Claude Desktop / Cursor / MCP Inspector) over HTTP.
-- **Why It Matters:** Rubric explicitly tests `/mcp` with an external Bearer-authenticated MCP client.
 
 #### Decision & Solution (D3)
-> _Pending discussion. Run live MCP Inspector / Claude / Cursor smoke test and document exact config snippet in `README.md`._
+> All eight typed MCP tools and Bearer auth pass in-process SDK v2 client tests (`test_mcp_endpoint_requires_bearer_and_lists_8_tools`, `test_every_mcp_contract_and_approved_notes`). Running a quick smoke session from MCP Inspector or Claude Desktop against the hosted `/mcp` URL is the final external check.
